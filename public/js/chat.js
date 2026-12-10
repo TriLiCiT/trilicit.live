@@ -3,6 +3,8 @@
 (() => {
   const root = document.getElementById('chat');
   const box = document.getElementById('messages');
+  const tview = document.getElementById('thread-view');
+  const tbar = document.getElementById('thread-bar');
   const form = document.getElementById('chat-form');
   const input = document.getElementById('chat-input');
   const sendBtn = document.getElementById('send');
@@ -14,18 +16,25 @@
   const mentionPop = document.getElementById('mention-pop');
   const emojiPop = document.getElementById('emoji-pop');
   const gifPop = document.getElementById('gif-pop');
+  const pollPop = document.getElementById('poll-pop');
   const CSRF = document.querySelector('meta[name=csrf]')?.content || '';
   const ME = Number(document.querySelector('meta[name=me]')?.content || 0);
   const ME_NAME = document.querySelector('.me-name')?.textContent || '';
   const IS_ADMIN = root.dataset.admin === '1';
   const GIPHY = root.dataset.giphy || '';
   const baseTitle = document.title;
+  const PLACEHOLDER = input.placeholder;
 
-  let rev = 0; let oldestId = 0; let hasMore = false; let polling = false; let unread = 0;
-  let replyTo = null; let attach = null; let members = []; let myUser = '';
-  let pinned = true; let sending = false;
-  const msgs = new Map(); // id -> { data, el }
+  let rev = 0; let hasMore = false; let polling = false; let unread = 0;
+  let replyTo = null; let attach = null; let members = []; let groups = []; let myUser = '';
+  let sending = false;
+  // Two lists share all the code below: the main chat, and the thread that is open (if any).
+  const main = { box, msgs: new Map(), pinned: true, oldestId: 0, isThread: false };
+  const thr = { box: tview, msgs: new Map(), pinned: true, oldestId: 0, isThread: true, root: 0, rootData: null, rootEl: null };
+  let cur = main; // where the box at the bottom posts to
   const COLOR = /^#[0-9a-f]{6}$/i;
+  const FONT = /^[a-z0-9-]{1,24}$/;
+  const EFFECT = /^(?:glow|gradient|shimmer)$/;
 
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   const hue = (name) => { let h = 0; for (const c of name) h = (h * 31 + c.charCodeAt(0)) % 360; return h; };
@@ -34,22 +43,42 @@
     const d = new Date(ms); const t = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
     return d.toDateString() === new Date().toDateString() ? t : `${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}, ${t}`;
   };
+  const ago = (ms) => {
+    const m = Math.max(0, Math.round((Date.now() - ms) / 60000));
+    if (m < 1) return 'just now'; if (m < 60) return `${m} min ago`;
+    const h = Math.round(m / 60); if (h < 24) return `${h} hr ago`;
+    return fmtTime(ms);
+  };
   const dayOf = (ms) => new Date(ms).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
-  const nearBottom = () => box.scrollHeight - box.scrollTop - box.clientHeight < 140;
-  const toBottom = () => { box.scrollTop = box.scrollHeight; pinned = true; jump.hidden = true; };
+  const nearBottom = (L) => L.box.scrollHeight - L.box.scrollTop - L.box.clientHeight < 140;
+  const toBottom = (L) => { L.box.scrollTop = L.box.scrollHeight; L.pinned = true; if (L === cur) jump.hidden = true; };
 
   function avatarEl(m) {
     const a = el('span', 'avatar sm'); a.title = m.author;
     if (m.avatar && m.avatar.startsWith('/avatar/')) {
       a.classList.add('has-img');
-      const img = el('img'); img.src = m.avatar; img.alt = ''; img.loading = 'lazy'; a.append(img);
+      const img = el('img'); img.src = window.SmithsPrefs?.still && m.avatar_still ? m.avatar_still : m.avatar; img.alt = ''; img.loading = 'lazy'; a.append(img);
     } else { a.style.setProperty('--h', hue(m.author)); a.textContent = initials(m.author); }
     return a;
   }
+  // A name in the font, color and effect its owner picked (all values are checked before they are used).
+  function nameEl(m, plainClass = 'who') {
+    const n = el('span', 'uname', m.author);
+    const font = FONT.test(m.font || '') ? m.font : ''; const effect = EFFECT.test(m.effect || '') ? m.effect : '';
+    if (font) n.classList.add(`nf-${font}`);
+    if (effect) n.classList.add(`ne-${effect}`);
+    if (COLOR.test(m.color || '')) { n.style.color = m.color; n.style.setProperty('--nc', m.color); }
+    if (COLOR.test(m.color2 || '')) n.style.setProperty('--nc2', m.color2);
+    if (!COLOR.test(m.color || '') && !font && !effect) { n.classList.remove('uname'); n.classList.add(plainClass); }
+    return n;
+  }
 
-  // ----- message text: links and @mentions -----
+  // ----- message text: links and @mentions (people, groups, @everyone, @here, @admins) -----
   function renderText(target, m) {
-    const known = new Map((m.mentions || []).map((x) => [x.u.toLowerCase(), x.n]));
+    const known = new Map();
+    (m.mentions || []).forEach((x) => known.set(x.u.toLowerCase(), { kind: 'user', label: x.n, u: x.u.toLowerCase() }));
+    (m.groups || []).forEach((g) => known.set(g.s.toLowerCase(), { kind: 'group', label: g.s }));
+    ['everyone', 'here', 'admins'].forEach((w) => { if (m[w]) known.set(w, { kind: w, label: w }); });
     const re = /(https?:\/\/[^\s<]+[^\s<.,;:!?)\]'"])|(^|[^\w@])@([a-z0-9._-]{1,24})/gi;
     const text = m.body || ''; let i = 0; let hit;
     while ((hit = re.exec(text))) {
@@ -62,21 +91,22 @@
       }
       target.append(hit[2]); // the character before the @ (a space, or nothing)
       let cand = hit[3].toLowerCase();
-      if (cand === 'everyone' && m.everyone) { target.append(el('span', 'mention everyone', '@everyone')); continue; }
       while (cand && !known.has(cand)) cand = cand.slice(0, -1);
       if (!cand) { target.append(`@${hit[3]}`); continue; }
-      const span = el('span', `mention${cand === myUser ? ' me' : ''}`, `@${known.get(cand)}`);
+      const k = known.get(cand);
+      const span = k.kind === 'user' ? el('span', `mention${cand === myUser ? ' me' : ''}`, `@${k.label}`)
+        : k.kind === 'group' ? el('span', 'mention group', `@${k.label}`) : el('span', 'mention everyone', `@${k.label}`);
       target.append(span, hit[3].slice(cand.length));
     }
     target.append(text.slice(i));
     if (/^(?:\p{Extended_Pictographic}[️‍\u{1F3FB}-\u{1F3FF}\p{Extended_Pictographic}]*\s*){1,3}$/u.test(text.trim())) target.classList.add('jumbo');
   }
 
-  function renderAttachment(bubble, m) {
+  function renderAttachment(bubble, m, L) {
     const media = (child) => { const w = el('div', 'chat-media'); w.append(child); bubble.append(w); };
     if (m.gif && m.gif.startsWith('https://')) {
       const img = el('img'); img.src = m.gif; img.alt = 'GIF'; img.loading = 'lazy'; img.referrerPolicy = 'no-referrer';
-      img.addEventListener('load', () => { if (pinned) toBottom(); });
+      img.addEventListener('load', () => { if (L.pinned) toBottom(L); });
       media(img);
     }
     const f = m.file;
@@ -84,7 +114,7 @@
     if (f.kind === 'photo') {
       const a = el('a'); a.href = f.page; a.target = '_blank'; a.rel = 'noopener';
       const img = el('img'); img.src = f.url; img.alt = f.name; img.loading = 'lazy';
-      img.addEventListener('load', () => { if (pinned) toBottom(); });
+      img.addEventListener('load', () => { if (L.pinned) toBottom(L); });
       a.append(img); media(a);
     } else if (f.kind === 'video') {
       const v = el('video'); v.src = f.url; v.controls = true; v.preload = 'metadata'; v.playsInline = true; media(v);
@@ -96,19 +126,13 @@
   }
 
   // ----- one message -----
-  function build(m) {
+  function build(m, L, { asRoot = false } = {}) {
     const mine = m.user_id === ME;
     const row = el('div', `msg${mine ? ' mine' : ''}`); row.dataset.id = m.id;
-    const mentionsMe = !mine && ((m.mentions || []).some((x) => x.u.toLowerCase() === myUser) || m.everyone);
-    if (mentionsMe) row.classList.add('mentioned');
+    if (!mine && m.to_me) row.classList.add('mentioned');
     const bubble = el('div', 'bubble');
     const meta = el('div', 'meta');
-    if (mine) meta.append(el('span', 'who', 'You'));
-    else {
-      const name = el('span', 'uname', m.author);
-      if (COLOR.test(m.color)) name.style.color = m.color; else name.classList.add('who');
-      meta.append(name);
-    }
+    if (mine) meta.append(el('span', 'who', 'You')); else meta.append(nameEl(m));
     if (m.status) meta.append(el('span', '', m.status));
     const time = el('time', '', fmtTime(m.created_at)); time.dateTime = new Date(m.created_at).toISOString();
     time.title = new Date(m.created_at).toLocaleString(undefined, { dateStyle: 'full', timeStyle: 'short' });
@@ -120,12 +144,13 @@
       if (m.reply.deleted) quote.textContent = 'The message you replied to was deleted';
       else {
         quote.append(el('b', '', `↩ ${m.reply.author}`), el('span', 'snip', m.reply.snippet));
-        quote.addEventListener('click', () => goTo(m.reply.id));
+        quote.addEventListener('click', () => goTo(m.reply.id, L));
       }
       bubble.append(quote);
     }
-    const text = el('div', 'text'); renderText(text, m); bubble.append(text);
-    renderAttachment(bubble, m);
+    if (m.poll && window.SmithsPoll) bubble.append(window.SmithsPoll.build(m.poll));
+    else { const text = el('div', 'text'); renderText(text, m); bubble.append(text); }
+    renderAttachment(bubble, m, L);
 
     const reactions = el('div', 'reactions');
     for (const r of m.reactions || []) {
@@ -137,6 +162,14 @@
     }
     bubble.append(reactions);
 
+    if (!asRoot && !m.thread_root && m.thread && m.thread.n) {
+      const chip = el('button', 'thread-chip'); chip.type = 'button';
+      chip.append(el('span', '', `🧵 ${m.thread.n} ${m.thread.n === 1 ? 'reply' : 'replies'}`), el('span', 'muted', ` · ${m.thread.last_author} ${ago(m.thread.last_at)}`));
+      if (m.thread.unread) chip.append(el('span', 'count-badge', `${m.thread.unread} new`));
+      chip.addEventListener('click', (e) => { e.stopPropagation(); openThread(m.id); });
+      bubble.append(chip);
+    }
+
     const actions = el('div', 'msg-actions');
     const act = (label, title, fn) => { const b = el('button', '', label); b.type = 'button'; b.title = title; b.setAttribute('aria-label', title); b.addEventListener('click', (e) => { e.stopPropagation(); fn(b); }); actions.append(b); };
     act('👍', 'React with thumbs up', () => react(m.id, '👍'));
@@ -144,87 +177,155 @@
     act('😂', 'React with laughing', () => react(m.id, '😂'));
     act('➕', 'More reactions', (b) => openEmoji(b, (ch) => react(m.id, ch), true));
     act('↩', 'Reply', () => startReply(m));
+    if (!asRoot && !m.thread_root && !L.isThread) act('🧵', 'Reply in a thread', () => openThread(m.id));
     if (mine || IS_ADMIN) act('🗑', 'Delete', () => del(m));
     bubble.append(actions);
 
     row.append(avatarEl(m), bubble);
     row.addEventListener('click', (e) => {
-      if (e.target.closest('a, button, input, .quote, video, audio')) return;
+      if (e.target.closest('a, button, input, .quote, video, audio, .poll-box')) return;
       const on = row.classList.contains('focus');
-      box.querySelectorAll('.msg.focus').forEach((x) => x.classList.remove('focus'));
+      L.box.querySelectorAll('.msg.focus').forEach((x) => x.classList.remove('focus'));
       if (!on) row.classList.add('focus');
     });
     return row;
   }
+  const rebuild = (o, L) => { const n = build(o.data, L); o.el.replaceWith(n); o.el = n; };
 
-  // ----- the list: add, update, remove, keep in order -----
-  function place(row, id) {
+  // ----- a list: add, update, remove, keep in order -----
+  function place(row, id, L) {
     let before = null;
-    for (const [oid, o] of msgs) { if (oid > id && (!before || oid < before.id)) before = { id: oid, el: o.el }; }
-    if (before) box.insertBefore(row, before.el); else box.append(row);
+    for (const [oid, o] of L.msgs) { if (oid > id && (!before || oid < before.id)) before = { id: oid, el: o.el }; }
+    if (before) L.box.insertBefore(row, before.el); else L.box.append(row);
   }
-  function separators() {
-    box.querySelectorAll('.day').forEach((d) => d.remove());
+  function separators(L) {
+    L.box.querySelectorAll('.day').forEach((d) => d.remove());
     let last = '';
-    for (const row of [...box.querySelectorAll('.msg')]) {
-      const day = dayOf(msgs.get(Number(row.dataset.id)).data.created_at);
-      if (day !== last) { last = day; box.insertBefore(el('div', 'day', day), row); }
+    for (const row of [...L.box.querySelectorAll('.msg:not(.thread-root)')]) {
+      const day = dayOf(L.msgs.get(Number(row.dataset.id)).data.created_at);
+      if (day !== last) { last = day; L.box.insertBefore(el('div', 'day', day), row); }
     }
   }
-  function apply(list, { fromPoll = true } = {}) {
+  // Adds, updates and removes messages in one list. Returns what happened, for the unread count and sounds.
+  function applyTo(L, list, { fromPoll = true } = {}) {
     let added = false; let mentionedNew = false; let fromOthers = 0;
-    const stick = pinned || nearBottom();
+    const stick = L.pinned || nearBottom(L);
     for (const m of list) {
-      const have = msgs.get(m.id);
+      const have = L.msgs.get(m.id);
       if (m.deleted) {
-        if (have) { have.el.remove(); msgs.delete(m.id); }
-        for (const o of msgs.values()) if (o.data.reply?.id === m.id) { o.data.reply.deleted = true; const n = build(o.data); o.el.replaceWith(n); o.el = n; }
+        if (have) { have.el.remove(); L.msgs.delete(m.id); }
+        for (const o of L.msgs.values()) if (o.data.reply?.id === m.id) { o.data.reply.deleted = true; rebuild(o, L); }
         continue;
       }
-      if (have) { const n = build(m); have.el.replaceWith(n); have.data = m; have.el = n; continue; }
-      if (fromPoll && hasMore && m.id < oldestId) continue; // an old message that changed (a reaction, say): not loaded here
-      const row = build(m);
-      msgs.set(m.id, { data: m, el: row });
-      place(row, m.id);
+      if (have) { have.data = m; rebuild(have, L); continue; }
+      if (!L.isThread && fromPoll && hasMore && m.id < L.oldestId) continue; // an old message that changed (a reaction, say): not loaded here
+      const row = build(m, L);
+      L.msgs.set(m.id, { data: m, el: row });
+      place(row, m.id, L);
       added = true;
-      if (m.user_id !== ME) { fromOthers += 1; if ((m.mentions || []).some((x) => x.u.toLowerCase() === myUser) || m.everyone) mentionedNew = true; }
+      if (m.user_id !== ME) { fromOthers += 1; if (m.to_me) mentionedNew = true; }
     }
-    if (list.length) separators();
-    box.querySelector('.empty')?.remove();
-    if (!msgs.size) box.append(el('p', 'muted center empty', 'No messages yet. Say hi!'));
-    oldestId = msgs.size ? Math.min(...msgs.keys()) : 0;
-    box.querySelector('.older')?.remove();
-    if (hasMore) {
-      const b = el('button', 'btn small older', 'Load earlier messages'); b.type = 'button'; b.addEventListener('click', loadOlder);
-      box.prepend(b);
+    if (list.length) separators(L);
+    L.box.querySelector('.empty')?.remove();
+    if (!L.msgs.size && !L.isThread) L.box.append(el('p', 'muted center empty', 'No messages yet. Say hi!'));
+    L.oldestId = L.msgs.size ? Math.min(...L.msgs.keys()) : 0;
+    if (!L.isThread) {
+      L.box.querySelector('.older')?.remove();
+      if (hasMore) {
+        const b = el('button', 'btn small older', 'Load earlier messages'); b.type = 'button'; b.addEventListener('click', loadOlder);
+        L.box.prepend(b);
+      }
     }
     if (added) {
       const mineNew = list.some((m) => !m.deleted && m.user_id === ME && !fromPoll);
-      if (stick || mineNew) toBottom(); else if (fromOthers) { jump.hidden = false; jump.textContent = '↓ New messages'; }
-      const maxId = Math.max(...msgs.keys(), 0);
-      try { localStorage.setItem('chatSeen', String(maxId)); } catch {}
+      if (stick || mineNew) toBottom(L); else if (fromOthers && L === cur) { jump.hidden = false; jump.textContent = '↓ New messages'; }
+      if (!L.isThread) { try { localStorage.setItem('chatSeen', String(Math.max(...L.msgs.keys(), 0))); } catch { /* ignore */ } }
       if (fromPoll && fromOthers && document.hidden) { unread += fromOthers; document.title = `(${unread}) ${baseTitle}`; }
-      if (mentionedNew && !document.hidden) markRead();
+      if (fromOthers && !document.hidden) { if (L.isThread) markThreadRead(thr.root); else markReadSoon(); }
     }
+    return { added, mentionedNew };
+  }
+
+  // Everything that arrives goes to the main list, or to the open thread if it belongs there.
+  function apply(list, opts = {}) {
+    const top = list.filter((m) => !m.thread_root);
+    const inThread = thr.root ? list.filter((m) => m.thread_root === thr.root) : [];
+    const { mentionedNew } = applyTo(main, top, opts);
+    if (mentionedNew && !document.hidden) markRead();
+    if (thr.root) {
+      for (const m of top) {
+        if (m.id !== thr.root) continue;
+        if (m.deleted) { closeThread(); alert('That thread was deleted.'); return; }
+        thr.rootData = m;
+        const n = build(m, thr, { asRoot: true }); n.classList.add('thread-root'); thr.rootEl.replaceWith(n); thr.rootEl = n;
+      }
+      if (inThread.length) applyTo(thr, inThread, opts);
+      showThreadInfo();
+    }
+  }
+  function showThreadInfo() {
+    const n = thr.rootData?.thread?.n ?? thr.msgs.size;
+    document.getElementById('thread-info').textContent = `${n} ${n === 1 ? 'reply' : 'replies'}`;
   }
 
   async function loadOlder() {
-    if (!hasMore || !oldestId) return false;
+    if (!hasMore || !main.oldestId) return false;
     const before = box.scrollHeight - box.scrollTop;
-    const r = await fetch(`/api/chat?before=${oldestId}`);
+    const r = await fetch(`/api/chat?before=${main.oldestId}`);
     if (!r.ok) return false;
     const data = await r.json();
     hasMore = data.hasMore;
-    apply(data.messages, { fromPoll: false });
-    box.scrollTop = box.scrollHeight - before; pinned = false;
+    applyTo(main, data.messages, { fromPoll: false });
+    box.scrollTop = box.scrollHeight - before; main.pinned = false;
     return data.messages.length > 0;
   }
-  async function goTo(id) {
-    for (let tries = 0; tries < 6 && !msgs.has(id); tries++) { if (!(await loadOlder())) break; }
-    const hit = msgs.get(id);
+  async function goTo(id, L = cur) {
+    if (!L.isThread) for (let tries = 0; tries < 6 && !L.msgs.has(id); tries++) { if (!(await loadOlder())) break; }
+    const hit = L.msgs.get(id) || (L.isThread && id === L.root ? { el: L.rootEl } : null);
     if (!hit) return;
     hit.el.scrollIntoView({ block: 'center', behavior: 'smooth' });
     hit.el.classList.remove('flash'); void hit.el.offsetWidth; hit.el.classList.add('flash');
+  }
+
+  // ----- threads: replies kept together under one message -----
+  async function openThread(rootId, { push = true, focus = 0 } = {}) {
+    const r = await fetch(`/api/chat/thread/${rootId}`);
+    if (!r.ok) { alert('That thread is gone.'); return; }
+    const d = await r.json();
+    thr.root = rootId; thr.rootData = d.root; thr.msgs.clear(); thr.box.replaceChildren(); thr.pinned = true;
+    const rootRow = build(d.root, thr, { asRoot: true }); rootRow.classList.add('thread-root');
+    thr.rootEl = rootRow; thr.box.append(rootRow);
+    applyTo(thr, d.messages, { fromPoll: false });
+    box.hidden = true; tview.hidden = false; tbar.hidden = false; cur = thr;
+    stopReply(); closePops(); showThreadInfo();
+    input.placeholder = 'Reply in this thread… (@ to mention)';
+    toBottom(thr);
+    markThreadRead(rootId);
+    if (push) history.pushState({ thread: rootId }, '', `/chat?thread=${rootId}`);
+    if (focus) goTo(focus, thr); else input.focus();
+  }
+  function closeThread({ push = true } = {}) {
+    if (!thr.root) return;
+    thr.root = 0; thr.rootData = null; thr.rootEl = null; thr.msgs.clear(); thr.box.replaceChildren();
+    tview.hidden = true; tbar.hidden = true; box.hidden = false; cur = main;
+    stopReply(); closePops(); input.placeholder = PLACEHOLDER;
+    if (push) history.pushState({}, '', '/chat');
+    toBottom(main);
+  }
+  document.getElementById('thread-back').addEventListener('click', () => closeThread());
+  window.addEventListener('popstate', () => {
+    const t = Number(new URLSearchParams(location.search).get('thread') || 0);
+    if (t && t !== thr.root) openThread(t, { push: false }); else if (!t && thr.root) closeThread({ push: false });
+  });
+  let threadReadAt = 0;
+  function markThreadRead(id) {
+    const t = Date.now(); if (t - threadReadAt < 1500) return; threadReadAt = t;
+    fetch(`/api/chat/thread/${id}/read`, { method: 'POST', headers }).then(() => { rebuildRootChip(id); }).catch(() => {});
+  }
+  // The "N new" badge on the message above a thread goes away once you have read the thread.
+  function rebuildRootChip(id) {
+    const o = main.msgs.get(id);
+    if (o?.data.thread?.unread) { o.data.thread.unread = 0; rebuild(o, main); }
   }
 
   // ----- talking to the server -----
@@ -233,14 +334,14 @@
     if (polling) return;
     polling = true;
     try {
-      const r = await fetch(`/api/chat?since=${rev}`, { cache: 'no-store' });
+      const r = await fetch(`/api/chat?since=${rev}${document.hidden ? '' : '&f=1'}`, { cache: 'no-store' });
       if (r.status === 401) { location.href = '/login'; return; }
       if (!r.ok) return;
       const data = await r.json();
       const first = rev === 0;
       if (first) { hasMore = !!data.hasMore; box.textContent = ''; }
       apply(data.messages, { fromPoll: !first });
-      if (first) toBottom();
+      if (first) { toBottom(main); await openFromAddress(); }
       rev = data.rev ?? rev;
       const others = (data.online || []).filter((n) => n !== ME_NAME);
       onlineEl.textContent = others.length ? `Here now: ${others.join(', ')}` : 'Nobody else is here';
@@ -248,7 +349,22 @@
       if (data.more) { polling = false; poll(); return; }
     } catch { /* offline: try again next time */ } finally { polling = false; }
   }
-  function markRead() { fetch('/api/chat/read', { method: 'POST', headers }).then(() => { const b = document.getElementById('mention-badge'); if (b) b.hidden = true; }).catch(() => {}); }
+  // Links from alerts look like /chat?m=123 (a message) or /chat?thread=12&m=130 (a message in a thread).
+  async function openFromAddress() {
+    const qs = new URLSearchParams(location.search);
+    const t = Number(qs.get('thread') || 0); const m = Number(qs.get('m') || 0);
+    if (t) await openThread(t, { push: false, focus: m });
+    else if (m) goTo(m, main);
+  }
+  let readAt = 0;
+  function markRead() {
+    readAt = Date.now();
+    fetch('/api/chat/read', { method: 'POST', headers }).then((r) => r.json()).then((j) => {
+      const b = document.getElementById('mention-badge'); if (b) b.hidden = true;
+      const bell = document.getElementById('bell-count'); if (bell && typeof j.unread === 'number') { bell.hidden = !j.unread; bell.textContent = j.unread > 9 ? '9+' : String(j.unread || ''); }
+    }).catch(() => {});
+  }
+  function markReadSoon() { if (Date.now() - readAt > 5000) markRead(); }
 
   async function react(id, emoji) {
     const r = await fetch(`/api/chat/${id}/react`, { method: 'POST', headers, body: JSON.stringify({ emoji }) });
@@ -256,15 +372,20 @@
     else { const e = await r.json().catch(() => ({})); if (e.error) alert(e.error); }
   }
   async function del(m) {
-    if (!confirm(m.user_id === ME ? 'Delete this message?' : `Delete this message from ${m.author}?`)) return;
+    const root = !m.thread_root && m.thread?.n;
+    if (!confirm(root ? 'Delete this message and the thread under it?' : m.user_id === ME ? 'Delete this message?' : `Delete this message from ${m.author}?`)) return;
     const r = await fetch(`/api/chat/${m.id}/delete`, { method: 'POST', headers });
-    if (r.ok) apply([{ id: m.id, deleted: true }], { fromPoll: false });
+    if (r.ok) {
+      if (m.id === thr.root) { closeThread(); }
+      apply([{ id: m.id, deleted: true, thread_root: m.thread_root || 0 }], { fromPoll: false });
+      poll();
+    }
   }
 
   function startReply(m) {
     replyTo = m;
     document.getElementById('reply-name').textContent = m.author;
-    document.getElementById('reply-snip').textContent = m.body ? m.body.replace(/\s+/g, ' ').slice(0, 80) : m.gif ? 'GIF' : m.file ? m.file.name : '';
+    document.getElementById('reply-snip').textContent = m.body ? m.body.replace(/\s+/g, ' ').slice(0, 80) : m.poll ? m.poll.question : m.gif ? 'GIF' : m.file ? m.file.name : '';
     replybar.hidden = false; input.focus();
   }
   function stopReply() { replyTo = null; replybar.hidden = true; }
@@ -297,14 +418,15 @@
     let text = input.value.trim();
     if (!text && !attach && !gifUrl) return;
     sending = true; sendBtn.disabled = true;
+    const threadRoot = cur === thr ? thr.root : 0;
     try {
-      if (/:[a-z0-9_+-]{2,}:/i.test(text)) { try { await EmojiPicker.load(); text = EmojiPicker.replaceShortcodes(text); } catch {} }
+      if (/:[a-z0-9_+-]{2,}:/i.test(text)) { try { await EmojiPicker.load(); text = EmojiPicker.replaceShortcodes(text); } catch { /* send as typed */ } }
       if (!gifUrl && !attach) { const g = giphyPageToMedia(text); if (g) { gifUrl = g; text = ''; } }
       let r;
       if (attach) {
         r = await new Promise((resolve) => {
           const fd = new FormData();
-          fd.append('body', text); if (replyTo) fd.append('reply_to', String(replyTo.id));
+          fd.append('body', text); if (replyTo) fd.append('reply_to', String(replyTo.id)); if (threadRoot) fd.append('thread_root', String(threadRoot));
           fd.append('file', attach); // the file goes last
           const x = new XMLHttpRequest(); x.open('POST', '/api/chat/upload'); x.setRequestHeader('X-CSRF', CSRF);
           x.upload.onprogress = (e) => { if (e.lengthComputable) document.getElementById('attach-name').textContent = `Sending… ${Math.round((e.loaded / e.total) * 100)}%`; };
@@ -313,11 +435,11 @@
           x.send(fd);
         });
       } else {
-        const res = await fetch('/api/chat', { method: 'POST', headers, body: JSON.stringify({ body: text, gif_url: gifUrl || undefined, reply_to: replyTo?.id }) });
+        const res = await fetch('/api/chat', { method: 'POST', headers, body: JSON.stringify({ body: text, gif_url: gifUrl || undefined, reply_to: replyTo?.id, thread_root: threadRoot || undefined }) });
         r = { ok: res.ok, status: res.status, text: await res.text() };
       }
       if (!r.ok) {
-        let msg = r.text; try { msg = JSON.parse(r.text).error || msg; } catch {}
+        let msg = r.text; try { msg = JSON.parse(r.text).error || msg; } catch { /* plain text */ }
         alert(msg && msg.length < 200 ? msg : 'Message not sent. Please try again.');
         return;
       }
@@ -330,7 +452,10 @@
 
   // ----- typing: @mentions and :emoji: suggestions -----
   let popItems = []; let popIndex = 0; let popKind = '';
-  function closePops() { mentionPop.hidden = true; popItems = []; emojiPop.hidden = true; gifPop.hidden = true; EmojiPicker.close(); document.getElementById('btn-emoji').classList.remove('on'); document.getElementById('btn-gif').classList.remove('on'); }
+  function closePops() {
+    mentionPop.hidden = true; popItems = []; emojiPop.hidden = true; gifPop.hidden = true; pollPop.hidden = true; EmojiPicker.close();
+    ['btn-emoji', 'btn-gif', 'btn-poll'].forEach((id) => document.getElementById(id).classList.remove('on'));
+  }
   function showPop(kind, items) {
     popKind = kind; popItems = items; popIndex = 0;
     if (!items.length) { mentionPop.hidden = true; return; }
@@ -338,7 +463,8 @@
     items.forEach((it, i) => {
       const b = el('button', `opt${i === 0 ? ' on' : ''}`); b.type = 'button'; b.setAttribute('role', 'option');
       if (kind === 'emoji') b.append(el('span', 'emo', it.ch), el('span', '', `:${it.code}:`));
-      else if (it.everyone) b.append(el('span', 'emo', '📣'), el('span', '', '@everyone'), el('span', 'muted', 'notify all'));
+      else if (it.special) b.append(el('span', 'emo', it.icon), el('span', '', `@${it.special}`), el('span', 'muted', it.note));
+      else if (it.group) b.append(el('span', 'emo', '👥'), el('span', '', `@${it.group}`), el('span', 'muted', `${it.n} ${it.n === 1 ? 'person' : 'people'}`));
       else {
         b.append(avatarEl({ author: it.name, avatar: it.avatar }), el('span', 'uname', it.name), el('span', 'muted', `@${it.username}`));
         if (COLOR.test(it.color)) b.firstChild.nextSibling.style.color = it.color;
@@ -357,18 +483,25 @@
     const it = popItems[i]; if (!it) return;
     const pos = input.selectionStart; const before = input.value.slice(0, pos); const after = input.value.slice(pos);
     const re = popKind === 'emoji' ? /:[a-z0-9_+-]{2,}$/i : /@[a-z0-9._-]*$/i;
-    const ins = popKind === 'emoji' ? `${it.ch} ` : `@${it.everyone ? 'everyone' : it.username} `;
+    const word = it.special || it.group || it.username;
+    const ins = popKind === 'emoji' ? `${it.ch} ` : `@${word} `;
     const next = before.replace(re, ins);
     input.value = next + after; input.selectionStart = input.selectionEnd = next.length;
     mentionPop.hidden = true; popItems = []; input.focus();
   }
+  const SPECIALS = [
+    { special: 'everyone', icon: '📣', note: 'alert all members' },
+    { special: 'here', icon: '🟢', note: 'whoever is online now' },
+    { special: 'admins', icon: '🛡️', note: 'the admins' },
+  ];
   async function suggestFor() {
     const before = input.value.slice(0, input.selectionStart);
     const at = /(?:^|[\s(])@([a-z0-9._-]*)$/i.exec(before);
     if (at) {
       const p = at[1].toLowerCase();
-      const list = members.filter((u) => u.username.toLowerCase().startsWith(p) || u.name.toLowerCase().split(/\s+/).some((w) => w.startsWith(p)) || u.name.toLowerCase().startsWith(p)).slice(0, 7);
-      if ('everyone'.startsWith(p)) list.push({ everyone: true });
+      const list = members.filter((u) => u.username.toLowerCase().startsWith(p) || u.name.toLowerCase().split(/\s+/).some((w) => w.startsWith(p)) || u.name.toLowerCase().startsWith(p)).slice(0, 6);
+      groups.filter((g) => g.slug.toLowerCase().startsWith(p)).slice(0, 3).forEach((g) => list.push({ group: g.slug, n: g.n }));
+      SPECIALS.filter((s) => s.special.startsWith(p)).forEach((s) => list.push(s));
       showPop('mention', list); return;
     }
     const em = /(?:^|\s):([a-z0-9_+-]{2,})$/i.exec(before);
@@ -388,25 +521,25 @@
       if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); choose(popIndex); return; }
       if (e.key === 'Escape') { mentionPop.hidden = true; popItems = []; return; }
     }
-    if (e.key === 'Escape') { if (replyTo) stopReply(); else if (attach) setAttach(null); return; }
+    if (e.key === 'Escape') { if (replyTo) stopReply(); else if (attach) setAttach(null); else if (thr.root) closeThread(); return; }
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
   });
 
-  // ----- emoji and GIF panels -----
+  // ----- emoji, GIF and poll panels -----
   function insertAtCaret(text) {
     const s = input.selectionStart ?? input.value.length; const e = input.selectionEnd ?? s;
     input.value = input.value.slice(0, s) + text + input.value.slice(e);
     input.selectionStart = input.selectionEnd = s + text.length; input.focus();
   }
   function openEmoji(anchor, onPick, floatingNearAnchor = false) {
-    gifPop.hidden = true; mentionPop.hidden = true;
+    gifPop.hidden = true; mentionPop.hidden = true; pollPop.hidden = true;
     EmojiPicker.open(floatingNearAnchor ? { anchor, onPick } : { host: emojiPop, anchor, onPick });
   }
   document.getElementById('btn-emoji').addEventListener('click', (e) => openEmoji(e.currentTarget, (ch) => insertAtCaret(ch)));
 
   let gifTimer = 0;
   function openGif(anchor) {
-    EmojiPicker.close(); mentionPop.hidden = true;
+    EmojiPicker.close(); mentionPop.hidden = true; pollPop.hidden = true;
     if (!gifPop.hidden) { gifPop.hidden = true; anchor.classList.remove('on'); return; }
     anchor.classList.add('on'); gifPop.hidden = false; gifPop.replaceChildren();
     if (!GIPHY) {
@@ -443,20 +576,57 @@
     run(); search.focus();
   }
   document.getElementById('btn-gif').addEventListener('click', (e) => openGif(e.currentTarget));
+
+  // A poll: question, 2 to 10 choices, and a few options
+  function openPoll(anchor) {
+    EmojiPicker.close(); mentionPop.hidden = true; gifPop.hidden = true;
+    if (!pollPop.hidden) { pollPop.hidden = true; anchor.classList.remove('on'); return; }
+    anchor.classList.add('on'); pollPop.hidden = false; pollPop.replaceChildren();
+    const q = el('input'); q.maxLength = 200; q.placeholder = 'Ask a question…'; q.setAttribute('aria-label', 'Poll question');
+    const opts = el('div', 'poll-form-opts');
+    const addOpt = (val = '') => {
+      if (opts.children.length >= 10) return;
+      const i = el('input'); i.maxLength = 80; i.placeholder = `Choice ${opts.children.length + 1}`; i.value = val; i.setAttribute('aria-label', `Choice ${opts.children.length + 1}`); opts.append(i);
+    };
+    addOpt(); addOpt();
+    const more = el('button', 'btn small', '+ Add a choice'); more.type = 'button'; more.addEventListener('click', () => { addOpt(); opts.lastChild.focus(); });
+    const multi = el('input'); multi.type = 'checkbox'; const anon = el('input'); anon.type = 'checkbox';
+    const l1 = el('label', 'check'); l1.append(multi, ' Allow more than one choice');
+    const l2 = el('label', 'check'); l2.append(anon, ' Anonymous');
+    const hours = el('select'); hours.setAttribute('aria-label', 'When the poll closes');
+    [[0, 'Never closes (I will close it)'], [1, 'Closes in 1 hour'], [6, 'Closes in 6 hours'], [24, 'Closes in 1 day'], [72, 'Closes in 3 days'], [168, 'Closes in 1 week']].forEach(([v, t]) => { const o = el('option', '', t); o.value = String(v); hours.append(o); });
+    const err = el('div', 'error small'); err.hidden = true;
+    const go = el('button', 'btn primary', 'Send poll'); go.type = 'button';
+    const cancel = el('button', 'btn', 'Cancel'); cancel.type = 'button'; cancel.addEventListener('click', closePops);
+    go.addEventListener('click', async () => {
+      go.disabled = true; err.hidden = true;
+      try {
+        const r = await fetch('/api/chat/poll', { method: 'POST', headers, body: JSON.stringify({ question: q.value, options: [...opts.children].map((i) => i.value), multiple: multi.checked, anonymous: anon.checked, hours: Number(hours.value), thread_root: cur === thr ? thr.root : undefined }) });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) { err.textContent = j.error || 'The poll was not sent.'; err.hidden = false; return; }
+        closePops(); apply([j.message], { fromPoll: false }); poll();
+      } finally { go.disabled = false; }
+    });
+    const row = el('div', 'row'); row.append(go, cancel);
+    pollPop.append(el('b', '', '📊 New poll'), q, opts, more, l1, l2, hours, err, row);
+    q.focus();
+  }
+  document.getElementById('btn-poll').addEventListener('click', (e) => openPoll(e.currentTarget));
+
   document.addEventListener('mousedown', (e) => {
     if (!gifPop.hidden && !gifPop.contains(e.target) && !e.target.closest('#btn-gif')) { gifPop.hidden = true; document.getElementById('btn-gif').classList.remove('on'); }
     if (!mentionPop.hidden && !mentionPop.contains(e.target) && e.target !== input) { mentionPop.hidden = true; popItems = []; }
   });
 
   // ----- scrolling, tab title, polling rhythm -----
-  box.addEventListener('scroll', () => { pinned = nearBottom(); if (pinned) jump.hidden = true; }, { passive: true });
-  jump.addEventListener('click', toBottom);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) { unread = 0; document.title = baseTitle; poll(); markRead(); } });
+  for (const L of [main, thr]) L.box.addEventListener('scroll', () => { L.pinned = nearBottom(L); if (L === cur && L.pinned) jump.hidden = true; }, { passive: true });
+  jump.addEventListener('click', () => toBottom(cur));
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { unread = 0; document.title = baseTitle; poll(); markRead(); if (thr.root) markThreadRead(thr.root); } });
 
   fetch('/api/members').then((r) => r.json()).then((d) => {
-    members = d.members || [];
+    members = d.members || []; groups = d.groups || [];
     myUser = (members.find((u) => u.id === ME)?.username || '').toLowerCase();
-    if (rev) { for (const o of msgs.values()) { const n = build(o.data); o.el.replaceWith(n); o.el = n; } }
+    if (rev) { for (const L of [main, thr]) for (const o of L.msgs.values()) rebuild(o, L); }
   }).catch(() => {});
 
   poll();

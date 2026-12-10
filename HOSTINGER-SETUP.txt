@@ -17,7 +17,9 @@ This is a Node.js app, not plain HTML. Hostinger only runs it if trilicit.live i
    Environment variables:
      SETUP_CODE = a secret code only you know (used once to create your admin account)
      DATA_DIR   = /home/u505143461/smiths-data
-   Optional: SITE_NAME, MAX_UPLOAD_MB (default 500), DISCORD_ID (empty hides the Discord widget)
+   Optional: SITE_NAME, MAX_UPLOAD_MB (default 500), DISCORD_ID (empty hides the Discord widget),
+             GIPHY_API_KEY (GIF search in chat), DISCORD_WEBHOOK_URL (the Discord feed, see README.md)
+   Never put passwords, keys or webhook addresses in the code or on GitHub: set them only here.
 7. Deploy. When it finishes, open https://trilicit.live/setup, enter the SETUP_CODE and make your
    admin account. Then go to Members and make an invite link for each family member.
 

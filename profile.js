@@ -1,31 +1,23 @@
-// Your account (photo, name color, status, bio, password) and the Family directory.
+// Your account (picture, name look, status, bio, password) and the Family directory.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import multer from 'multer';
 import { esc, when, bytes, avatar, nameTag, fullTime } from './views.js';
 import { emojiOk } from './chatapi.js';
+import { inspectImage } from './imageinfo.js';
+import { SWATCHES, luminance, colorOk, FONTS, EFFECTS, cleanLook, lookOf } from './looks.js';
 
-const MAX_AVATAR = 3 * 1024 * 1024;
-export const SWATCHES = ['#ff4fa3', '#ff7a1a', '#ffd23f', '#9dff3a', '#2ee6a6', '#2ad4ff', '#6aa0ff', '#b48aff', '#ff6b6b', '#ffb3c7', '#e6e6e6', '#c9a66b'];
+export { SWATCHES, luminance, colorOk };
 
-// Sniffs the real image type from the first bytes, so a renamed file can't sneak in.
-export function sniffImage(b) {
-  if (b.length > 12 && b[0] === 0x89 && b.toString('latin1', 1, 4) === 'PNG') return { ext: 'png', mime: 'image/png' };
-  if (b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return { ext: 'jpg', mime: 'image/jpeg' };
-  if (b.length > 6 && /^GIF8[79]a$/.test(b.toString('latin1', 0, 6))) return { ext: 'gif', mime: 'image/gif' };
-  if (b.length > 12 && b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP') return { ext: 'webp', mime: 'image/webp' };
-  return null;
-}
+const MAX_AVATAR = 4 * 1024 * 1024;       // any picture; animated ones are used exactly as they are
+const MAX_STILL = 600 * 1024;             // the still copy of an animated picture
+const MAX_ANIMATED_SIDE = 1024;           // an animation can't be shrunk by the page, so it has to arrive small enough
+const MAX_STATIC_SIDE = 4096;
+
+// Kept for older callers: the real type from the first bytes.
+export function sniffImage(b) { const i = inspectImage(b); return i ? { ext: i.ext, mime: i.mime } : null; }
 const MIME_BY_EXT = { png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' };
-
-// The site has a dark background, so a name color has to be light enough to read on it.
-export function luminance(hex) {
-  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
-    .map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-}
-export const colorOk = (hex) => /^#[0-9a-f]{6}$/i.test(hex) && luminance(hex) >= 0.23;
 
 const cleanText = (s, max) => String(s ?? '').replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f‪-‮⁦-⁩]/g, '').trim().slice(0, max);
 
@@ -33,15 +25,24 @@ export function mountProfile(app, ctx, F) {
   const { q, now, page, csrfField, csrfOk, audit, refreshDirectory, DATA_DIR, ONLINE_WINDOW_MS, hashPassword, checkPassword, passwordProblem, endAllSessions, startSession } = ctx;
   const AVATAR_DIR = path.join(DATA_DIR, 'avatars');
   fs.mkdirSync(AVATAR_DIR, { recursive: true });
-  const avatarUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_AVATAR, files: 1, fields: 20, fieldSize: 4000 } }).single('avatar');
+  const avatarUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_AVATAR, files: 2, fields: 30, fieldSize: 4000 } })
+    .fields([{ name: 'avatar', maxCount: 1 }, { name: 'avatar_still', maxCount: 1 }]);
 
   const me = (req) => q('SELECT * FROM users WHERE id = ?').get(req.user.id);
+
+  const swatchRow = (id, hidden, current, label) => `
+            <div class="swatches" id="${id}" data-target="${hidden}">
+              <button type="button" class="swatch none${current ? '' : ' on'}" data-color="" title="${label === 1 ? 'Default color' : 'Same as the first color'}" aria-label="${label === 1 ? 'Default color' : 'Same as the first color'}">A</button>
+              ${SWATCHES.map((c) => `<button type="button" class="swatch${c === current ? ' on' : ''}" data-color="${c}" style="background:${c}" title="${c}" aria-label="Color ${c}"></button>`).join('')}
+              <label class="swatch custom" title="Pick any color"><input type="color" class="color-custom" value="${current || '#2ad4ff'}" aria-label="Custom color">+</label>
+            </div>`;
 
   // ----- your account -----
   function accountPage(req, { msg = '', error = '', pwMsg = '', pwError = '', form = null } = {}) {
     const u = me(req);
-    const v = form || { name_color: u.name_color, status_emoji: u.status_emoji, status_text: u.status_text, bio: u.bio };
-    const color = colorOk(v.name_color) ? v.name_color : '';
+    const v = form || { name_color: u.name_color, name_color2: u.name_color2, name_font: u.name_font, name_effect: u.name_effect, status_emoji: u.status_emoji, status_text: u.status_text, bio: u.bio };
+    const look = lookOf(v);
+    const color = look.color; const color2 = look.color2;
     return page(req, {
       title: 'Your account', active: 'account', body: `
     <h1>Your account</h1>
@@ -54,20 +55,26 @@ export function mountProfile(app, ctx, F) {
           <div class="avatar-edit">
             <span id="avatar-preview">${avatar(u.display_name, 'xl')}</span>
             <div class="stack tight">
-              <label class="file-pick">📷 Choose a profile photo<input type="file" name="avatar" id="avatar-file" accept="image/png,image/jpeg,image/gif,image/webp"></label>
-              <span class="muted small">Square works best. It is shrunk before it uploads.</span>
-              ${u.avatar_file ? '<label class="check"><input type="checkbox" name="remove_avatar" value="1"> Remove my photo</label>' : ''}
+              <label class="file-pick">📷 Choose a profile picture<input type="file" name="avatar" id="avatar-file" accept="image/png,image/jpeg,image/gif,image/webp"></label>
+              <span class="muted small">Animated GIFs, WebP and PNG pictures keep moving (up to 4 MB and 1024 × 1024 px). Other photos are shrunk before they upload.</span>
+              <span class="muted small" id="avatar-note" role="status"></span>
+              ${u.avatar_file ? `<label class="check"><input type="checkbox" name="remove_avatar" value="1"> Remove my picture</label>` : ''}
             </div>
           </div>
-          <div class="preview-line">How you look in chat: <span id="name-preview" class="uname-prev"${color ? ` style="color:${color}"` : ''}>${esc(u.display_name)}</span> <span id="status-preview" class="muted">${esc(v.status_emoji)} ${esc(v.status_text)}</span></div>
+          <div class="preview-line">How you look in chat: <span id="name-preview" class="${look.cls.replace('uname', 'uname-prev uname')}"${look.style ? ` style="${look.style}"` : ''}>${esc(u.display_name)}</span> <span id="status-preview" class="muted">${esc(v.status_emoji)} ${esc(v.status_text)}</span></div>
           <fieldset class="colorset">
             <legend>Name color</legend>
-            <div class="swatches" id="swatches">
-              <button type="button" class="swatch none${color ? '' : ' on'}" data-color="" title="Default color" aria-label="Default color">A</button>
-              ${SWATCHES.map((c) => `<button type="button" class="swatch${c === color ? ' on' : ''}" data-color="${c}" style="background:${c}" title="${c}" aria-label="Color ${c}"></button>`).join('')}
-              <label class="swatch custom" title="Pick any color"><input type="color" id="color-custom" value="${color || '#2ad4ff'}" aria-label="Custom color">+</label>
-            </div>
+            ${swatchRow('swatches', 'name-color', color, 1)}
             <input type="hidden" name="name_color" id="name-color" value="${esc(color)}">
+          </fieldset>
+          <div class="grid-2">
+            <label>Name font<select name="name_font" id="name-font">${FONTS.map(([id, label]) => `<option value="${id}"${id === look.font ? ' selected' : ''}>${esc(label)}</option>`).join('')}</select></label>
+            <label>Name effect<select name="name_effect" id="name-effect">${EFFECTS.map(([id, label]) => `<option value="${id}"${id === look.effect ? ' selected' : ''}>${esc(label)}</option>`).join('')}</select></label>
+          </div>
+          <fieldset class="colorset" id="color2-set"${look.effect === 'gradient' || look.effect === 'shimmer' ? '' : ' hidden'}>
+            <legend>Second color <span class="muted small">(for the gradient and shimmer)</span></legend>
+            ${swatchRow('swatches2', 'name-color2', color2, 2)}
+            <input type="hidden" name="name_color2" id="name-color2" value="${esc(color2)}">
           </fieldset>
           <div class="grid-2">
             <label>Status<span class="row nowrap"><button type="button" class="tool" id="status-emoji-btn" title="Pick an emoji" aria-label="Pick a status emoji">${esc(v.status_emoji) || '🙂'}</button>
@@ -79,18 +86,25 @@ export function mountProfile(app, ctx, F) {
           <div><button class="btn primary" id="save-profile">Save profile</button> <a class="btn" href="/family/${u.id}">See my page</a></div>
         </form>
       </section>
-      <section class="card">
-        <h2>Change password</h2>
-        ${pwMsg ? `<p class="ok">${esc(pwMsg)}</p>` : ''}${pwError ? `<p class="error">${esc(pwError)}</p>` : ''}
-        <form method="post" action="/account/password" class="stack">
-          ${csrfField(req)}
-          <label>Current password<input name="current" type="password" required autocomplete="current-password"></label>
-          <label>New password<input name="password" type="password" required minlength="8" autocomplete="new-password"></label>
-          <label>New password again<input name="confirm" type="password" required minlength="8" autocomplete="new-password"></label>
-          <div><button class="btn primary">Change password</button></div>
-        </form>
-        <p class="muted small">Passwords on private files are separate from this one. Changing your sign-in password does not change them.</p>
-      </section>
+      <div class="stack">
+        <section class="card">
+          <h2>Alerts</h2>
+          <p class="muted">Choose what you hear about, turn on alerts for this phone or browser, set quiet hours, and pause animations.</p>
+          <p><a class="btn" href="/notifications/settings">🔔 Notification settings</a></p>
+        </section>
+        <section class="card">
+          <h2>Change password</h2>
+          ${pwMsg ? `<p class="ok">${esc(pwMsg)}</p>` : ''}${pwError ? `<p class="error">${esc(pwError)}</p>` : ''}
+          <form method="post" action="/account/password" class="stack">
+            ${csrfField(req)}
+            <label>Current password<input name="current" type="password" required autocomplete="current-password"></label>
+            <label>New password<input name="password" type="password" required minlength="8" autocomplete="new-password"></label>
+            <label>New password again<input name="confirm" type="password" required minlength="8" autocomplete="new-password"></label>
+            <div><button class="btn primary">Change password</button></div>
+          </form>
+          <p class="muted small">Passwords on private files are separate from this one. Changing your sign-in password does not change them.</p>
+        </section>
+      </div>
     </div>
     <script src="/static/js/emoji-picker.js" defer></script>
     <script src="/static/js/account.js" defer></script>`,
@@ -102,31 +116,51 @@ export function mountProfile(app, ctx, F) {
 
   app.post('/account/profile', (req, res) => {
     avatarUpload(req, res, (err) => {
-      if (err) return res.status(400).send(accountPage(req, { error: err.code === 'LIMIT_FILE_SIZE' ? `That photo is bigger than ${bytes(MAX_AVATAR)}. Pick a smaller one.` : 'The photo did not upload. Please try again.' }));
+      if (err) {
+        const tooBig = err.code === 'LIMIT_FILE_SIZE';
+        return res.status(400).send(accountPage(req, { error: tooBig ? `That picture is bigger than ${bytes(MAX_AVATAR)}. Pick a smaller one.` : 'The picture did not upload. Please try again.' }));
+      }
       if (!csrfOk(req)) return res.status(403).send('This form expired. Go back, refresh the page and try again.');
       const u = me(req);
       const b = req.body || {};
-      const form = { name_color: String(b.name_color || ''), status_emoji: String(b.status_emoji || ''), status_text: cleanText(b.status_text, 60).replace(/\n/g, ' '), bio: cleanText(b.bio, 280) };
-      if (form.name_color && !colorOk(form.name_color)) {
-        return res.status(400).send(accountPage(req, { error: /^#[0-9a-f]{6}$/i.test(form.name_color) ? 'That color is too dark to read on this site. Pick a lighter one.' : 'That is not a color.', form }));
+      const look = cleanLook(b);
+      const form = { ...look, status_emoji: String(b.status_emoji || ''), status_text: cleanText(b.status_text, 60).replace(/\n/g, ' '), bio: cleanText(b.bio, 280) };
+      for (const [field, which] of [['name_color', 'color'], ['name_color2', 'second color']]) {
+        if (form[field] && !colorOk(form[field])) {
+          return res.status(400).send(accountPage(req, { error: /^#[0-9a-f]{6}$/i.test(form[field]) ? `That ${which} is too dark to read on this site. Pick a lighter one.` : `That is not a ${which}.`, form }));
+        }
       }
       if (form.status_emoji && !emojiOk(form.status_emoji)) form.status_emoji = '';
-      const color = form.name_color.toLowerCase();
 
-      let { avatar_file: file, avatar_ver: ver } = u;
-      if (req.file && req.file.size > 0) {
-        const kind = sniffImage(req.file.buffer);
-        if (!kind) return res.status(400).send(accountPage(req, { error: 'That file is not a PNG, JPEG, GIF or WebP picture.', form }));
-        const name = `${u.id}-${crypto.randomBytes(6).toString('hex')}.${kind.ext}`;
-        fs.writeFileSync(path.join(AVATAR_DIR, name), req.file.buffer, { mode: 0o600 });
-        removeAvatarFile(file);
-        file = name; ver += 1;
-        audit(u.id, 'profile_photo', u.id, { name: u.display_name });
+      let { avatar_file: file, avatar_ver: ver, avatar_still: still, avatar_anim: anim } = u;
+      const pic = req.files?.avatar?.[0];
+      const stillPic = req.files?.avatar_still?.[0];
+      if (pic && pic.size > 0) {
+        const info = inspectImage(pic.buffer);
+        const fail = (msg) => res.status(400).send(accountPage(req, { error: msg, form }));
+        if (!info) return fail('That file is not a PNG, JPEG, GIF or WebP picture.');
+        if (info.animated && (info.width > MAX_ANIMATED_SIDE || info.height > MAX_ANIMATED_SIDE)) return fail(`That animation is ${info.width} × ${info.height} px. Animated pictures can be at most ${MAX_ANIMATED_SIDE} × ${MAX_ANIMATED_SIDE}.`);
+        if (info.width > MAX_STATIC_SIDE || info.height > MAX_STATIC_SIDE) return fail(`That picture is ${info.width} × ${info.height} px, which is too large. Pick a smaller one.`);
+        const tag = crypto.randomBytes(6).toString('hex');
+        const name = `${u.id}-${tag}.${info.ext}`;
+        let stillName = null;
+        if (info.animated && stillPic && stillPic.size > 0 && stillPic.size <= MAX_STILL) {
+          const si = inspectImage(stillPic.buffer);
+          if (si && !si.animated && si.width <= MAX_ANIMATED_SIDE && si.height <= MAX_ANIMATED_SIDE) {
+            stillName = `${u.id}-${tag}-still.${si.ext}`;
+            fs.writeFileSync(path.join(AVATAR_DIR, stillName), stillPic.buffer, { mode: 0o600 });
+          }
+        }
+        fs.writeFileSync(path.join(AVATAR_DIR, name), pic.buffer, { mode: 0o600 });
+        removeAvatarFile(file); removeAvatarFile(still);
+        file = name; still = stillName; anim = info.animated ? 1 : 0; ver += 1;
+        audit(u.id, 'profile_photo', u.id, { name: u.display_name, animated: !!info.animated });
       } else if (b.remove_avatar === '1' && file) {
-        removeAvatarFile(file); file = null; ver += 1;
+        removeAvatarFile(file); removeAvatarFile(still); file = null; still = null; anim = 0; ver += 1;
       }
-      q('UPDATE users SET avatar_file = ?, avatar_ver = ?, name_color = ?, status_emoji = ?, status_text = ?, bio = ? WHERE id = ?')
-        .run(file, ver, color, form.status_emoji, form.status_text, form.bio, u.id);
+      q(`UPDATE users SET avatar_file = ?, avatar_ver = ?, avatar_still = ?, avatar_anim = ?, name_color = ?, name_color2 = ?, name_font = ?, name_effect = ?,
+                          status_emoji = ?, status_text = ?, bio = ? WHERE id = ?`)
+        .run(file, ver, still, anim, form.name_color, form.name_color2, form.name_font, form.name_effect, form.status_emoji, form.status_text, form.bio, u.id);
       refreshDirectory();
       res.redirect('/account?ok=1');
     });
@@ -144,12 +178,13 @@ export function mountProfile(app, ctx, F) {
     res.send(accountPage(req, { pwMsg: 'Password changed. Your other devices were signed out.' }));
   });
 
-  // ----- profile photos -----
+  // ----- profile pictures (?still=1 gives the still copy of an animated one) -----
   app.get('/avatar/:id', (req, res) => {
-    const u = q('SELECT avatar_file FROM users WHERE id = ?').get(Number(req.params.id));
-    if (!u?.avatar_file || !/^[\w.-]+$/.test(u.avatar_file)) return res.status(404).end();
-    const mime = MIME_BY_EXT[u.avatar_file.split('.').pop()];
-    res.sendFile(path.join(AVATAR_DIR, u.avatar_file), {
+    const u = q('SELECT avatar_file, avatar_still FROM users WHERE id = ?').get(Number(req.params.id));
+    const wanted = req.query.still === '1' && u?.avatar_still ? u.avatar_still : u?.avatar_file;
+    if (!wanted || !/^[\w.-]+$/.test(wanted)) return res.status(404).end();
+    const mime = MIME_BY_EXT[wanted.split('.').pop()];
+    res.sendFile(path.join(AVATAR_DIR, wanted), {
       headers: { 'Content-Type': mime || 'application/octet-stream', 'Cache-Control': 'private, max-age=31536000, immutable' },
     }, (err) => { if (err && !res.headersSent) res.status(404).end(); });
   });
@@ -163,18 +198,21 @@ export function mountProfile(app, ctx, F) {
       title: 'Family', active: 'family', body: `
     <div class="page-head"><h1>Family</h1><span class="muted">${users.length} member${users.length === 1 ? '' : 's'}</span></div>
     <div class="family-grid">${users.map((u) => `
-      <a class="card member-card" href="/family/${u.id}">
-        ${avatar(u.display_name, 'xl')}
-        <div class="who"><b>${nameTag(u.display_name)}</b>${u.is_admin ? ' <span class="tag">admin</span>' : ''}${online(u) ? ' <span class="live" title="Here right now">●</span>' : ''}</div>
-        ${u.status_emoji || u.status_text ? `<div class="status">${esc(u.status_emoji)} ${esc(u.status_text)}</div>` : ''}
-        ${u.bio ? `<p class="muted bio">${esc(u.bio.length > 110 ? `${u.bio.slice(0, 110)}…` : u.bio)}</p>` : '<p class="muted bio">&nbsp;</p>'}
-        <div class="muted small">${u.n_files} upload${u.n_files === 1 ? '' : 's'}</div>
-      </a>`).join('')}</div>
-    <p class="muted small">Want yours to look different? <a href="/account">Edit your profile</a>.</p>`,
+      <div class="card member-card">
+        <a class="member-link" href="/family/${u.id}">
+          ${avatar(u.display_name, 'xl')}
+          <div class="who"><b>${nameTag(u.display_name)}</b>${u.is_admin ? ' <span class="tag">admin</span>' : ''}${online(u) ? ' <span class="live" title="Here right now">●</span>' : ''}</div>
+          ${u.status_emoji || u.status_text ? `<div class="status">${esc(u.status_emoji)} ${esc(u.status_text)}</div>` : ''}
+          ${u.bio ? `<p class="muted bio">${esc(u.bio.length > 110 ? `${u.bio.slice(0, 110)}…` : u.bio)}</p>` : '<p class="muted bio">&nbsp;</p>'}
+          <div class="muted small">${u.n_files} upload${u.n_files === 1 ? '' : 's'}</div>
+        </a>
+        ${u.id !== req.user.id ? `<button type="button" class="btn small ping-btn" data-ping="${u.id}" data-name="${esc(u.display_name)}" title="Send ${esc(u.display_name)} a quick alert">👋 Ping</button>` : ''}
+      </div>`).join('')}</div>
+    <p class="muted small" id="ping-note" role="status">Want yours to look different? <a href="/account">Edit your profile</a>.</p>`,
     }));
   });
 
-  app.get('/family/:id', (req, res) => {
+  app.get('/family/:id(\\d+)', (req, res) => {
     const u = q('SELECT * FROM users WHERE id = ?').get(Number(req.params.id));
     if (!u || (u.disabled && !req.user.is_admin)) return res.status(404).send(page(req, { title: 'Not found', active: 'family', body: '<p>No such member. <a href="/family">Back to the family</a></p>' }));
     const n = {
@@ -183,6 +221,7 @@ export function mountProfile(app, ctx, F) {
       chats: q('SELECT COUNT(*) AS n FROM chat WHERE user_id = ? AND deleted = 0').get(u.id).n,
     };
     const recent = q("SELECT f.*, ? AS uploader FROM files f WHERE f.user_id = ? AND f.is_private = 0 AND f.kind IN ('photo','video') ORDER BY f.created_at DESC, f.id DESC LIMIT 8").all(u.display_name, u.id);
+    const first = u.display_name.split(' ')[0];
     res.send(page(req, {
       title: u.display_name, active: 'family', body: `
     <p><a href="/family" class="muted">← Family</a></p>
@@ -194,7 +233,12 @@ export function mountProfile(app, ctx, F) {
         ${online(u) ? '<p><span class="live">●</span> Here right now</p>' : ''}
         ${u.bio ? `<p class="bio-full">${esc(u.bio).replace(/\n/g, '<br>')}</p>` : '<p class="muted">No bio yet.</p>'}
         <p class="muted small">Joined ${fullTime(u.created_at, 'date')}</p>
-        ${u.id === req.user.id ? '<p><a class="btn small primary" href="/account">Edit my profile</a></p>' : ''}
+        ${u.id === req.user.id ? '<p><a class="btn small primary" href="/account">Edit my profile</a></p>' : !u.disabled ? `
+        <form class="row ping-form" data-ping-form="${u.id}" data-name="${esc(u.display_name)}">
+          <input name="note" maxlength="80" placeholder="Optional note, e.g. call me when you can" aria-label="Note to send with the ping">
+          <button class="btn small primary">👋 Ping ${esc(first)}</button>
+          <span class="muted small ping-result" role="status"></span>
+        </form>` : ''}
       </div>
     </section>
     <section class="card"><div class="stats">
@@ -202,7 +246,7 @@ export function mountProfile(app, ctx, F) {
       <div><b>${n.posts}</b><span class="muted">forum post${n.posts === 1 ? '' : 's'}</span></div>
       <div><b>${n.chats}</b><span class="muted">chat message${n.chats === 1 ? '' : 's'}</span></div>
     </div></section>
-    ${recent.length ? `<section class="card"><div class="card-head"><h2>Recent photos &amp; videos</h2><a class="btn small" href="/media?q=${encodeURIComponent(u.display_name)}&all=1">All of ${esc(u.display_name.split(' ')[0])}'s uploads</a></div>
+    ${recent.length ? `<section class="card"><div class="card-head"><h2>Recent photos &amp; videos</h2><a class="btn small" href="/media?q=${encodeURIComponent(u.display_name)}&all=1">All of ${esc(first)}'s uploads</a></div>
       <div class="tiles">${recent.map((f) => F.fileTile(f)).join('')}</div></section>` : ''}`,
     }));
   });

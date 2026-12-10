@@ -1,0 +1,54 @@
+/* Name fonts and effects. The font files are served from this site (public/fonts), so no outside site is contacted.
+   Licenses are in public/fonts/licenses. The fonts only download when a name that uses one is on the page. */
+
+@font-face { font-family: "Pacifico"; src: url("/static/fonts/pacifico.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "Lobster"; src: url("/static/fonts/lobster.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "Caveat"; src: url("/static/fonts/caveat.woff2") format("woff2"); font-weight: 700; font-style: normal; font-display: swap; }
+@font-face { font-family: "Permanent Marker"; src: url("/static/fonts/permanent-marker.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "Bangers"; src: url("/static/fonts/bangers.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "Fredoka"; src: url("/static/fonts/fredoka.woff2") format("woff2"); font-weight: 600; font-style: normal; font-display: swap; }
+@font-face { font-family: "Righteous"; src: url("/static/fonts/righteous.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "Orbitron"; src: url("/static/fonts/orbitron.woff2") format("woff2"); font-weight: 700; font-style: normal; font-display: swap; }
+@font-face { font-family: "Audiowide"; src: url("/static/fonts/audiowide.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "Press Start 2P"; src: url("/static/fonts/press-start-2p.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "Special Elite"; src: url("/static/fonts/special-elite.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "Cinzel"; src: url("/static/fonts/cinzel.woff2") format("woff2"); font-weight: 700; font-style: normal; font-display: swap; }
+@font-face { font-family: "Creepster"; src: url("/static/fonts/creepster.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
+
+.uname { font-synthesis: none; }
+.uname.nf-pacifico { font-family: "Pacifico", system-ui, sans-serif; font-weight: 400; font-size: .95em; }
+.uname.nf-lobster { font-family: "Lobster", system-ui, sans-serif; font-weight: 400; font-size: 1.05em; }
+.uname.nf-caveat { font-family: "Caveat", system-ui, sans-serif; font-weight: 700; font-size: 1.2em; }
+.uname.nf-permanent-marker { font-family: "Permanent Marker", system-ui, sans-serif; font-weight: 400; font-size: .95em; }
+.uname.nf-bangers { font-family: "Bangers", system-ui, sans-serif; font-weight: 400; font-size: 1.05em; }
+.uname.nf-fredoka { font-family: "Fredoka", system-ui, sans-serif; font-weight: 600; }
+.uname.nf-righteous { font-family: "Righteous", system-ui, sans-serif; font-weight: 400; }
+.uname.nf-orbitron { font-family: "Orbitron", system-ui, sans-serif; font-weight: 700; font-size: .9em; }
+.uname.nf-audiowide { font-family: "Audiowide", system-ui, sans-serif; font-weight: 400; font-size: .92em; }
+.uname.nf-press-start-2p { font-family: "Press Start 2P", system-ui, sans-serif; font-weight: 400; font-size: .68em; }
+.uname.nf-special-elite { font-family: "Special Elite", system-ui, sans-serif; font-weight: 400; font-size: .95em; }
+.uname.nf-cinzel { font-family: "Cinzel", system-ui, sans-serif; font-weight: 700; font-size: .95em; }
+.uname.nf-creepster { font-family: "Creepster", system-ui, sans-serif; font-weight: 400; font-size: 1.1em; }
+.uname.nf-serif { font-family: Georgia, "Times New Roman", serif; font-weight: 700; }
+.uname.nf-mono { font-family: var(--mono); font-weight: 700; font-size: .92em; }
+
+/* Effects. --nc and --nc2 are the member's two colors (both are checked to be readable on the dark background). */
+.uname.ne-glow { text-shadow: 0 0 5px var(--nc, currentColor), 0 0 14px var(--nc, currentColor); }
+.uname.ne-gradient, .uname.ne-shimmer { color: var(--nc, #2fd27a); text-shadow: none; }
+@supports ((-webkit-background-clip: text) or (background-clip: text)) {
+  .uname.ne-gradient, .uname.ne-shimmer {
+    -webkit-background-clip: text; background-clip: text;
+    -webkit-text-fill-color: transparent; color: transparent;
+    padding-right: .05em; /* keeps the last letter from being clipped */
+  }
+  .uname.ne-gradient { background-image: linear-gradient(90deg, var(--nc, #2fd27a), var(--nc2, var(--nc, #facc15))); }
+  .uname.ne-shimmer {
+    background-image: linear-gradient(90deg, var(--nc, #2fd27a), var(--nc2, var(--nc, #facc15)), var(--nc, #2fd27a));
+    background-size: 200% 100%; background-repeat: repeat-x;
+    animation: name-shimmer 3.6s linear infinite;
+  }
+}
+@keyframes name-shimmer { from { background-position: 0% 50%; } to { background-position: 200% 50%; } }
+/* Still pictures and still names for people who asked for less motion, on this device or in their system settings. */
+html.still .uname.ne-shimmer { animation: none; }
+@media (prefers-reduced-motion: reduce) { .uname.ne-shimmer { animation: none; } }

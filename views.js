@@ -1,5 +1,9 @@
 // Small HTML helpers. Every value from users goes through esc() before it reaches a page.
+import { lookOf } from './looks.js';
+
 export const SITE_NAME = process.env.SITE_NAME || 'Smackdown Smiths';
+// Used where a full address is needed (links in the Discord feed).
+export const SITE_URL = String(process.env.SITE_URL || 'https://trilicit.live').replace(/\/+$/, '');
 
 export function esc(s) {
   return String(s ?? '')
@@ -53,21 +57,24 @@ export function hue(name) {
 let directory = () => null;
 export function setDirectory(fn) { directory = fn; }
 const lookup = (name) => directory()?.get(String(name).toLowerCase()) || null;
-const COLOR_OK = /^#[0-9a-f]{6}$/i;
 
 // size: '', 'sm', 'lg' or 'xl'
 export function avatar(name, size = '') {
   const u = lookup(name);
   if (u && u.avatar_file) {
-    return `<span class="avatar has-img ${size}" title="${esc(name)}"><img src="/avatar/${u.id}?v=${u.avatar_ver}" alt="" loading="lazy"></span>`;
+    // An animated picture also has a still copy; "pause animated pictures" swaps it in (see public/js/prefs.js).
+    const still = u.avatar_anim && u.avatar_still ? ` data-still="/avatar/${u.id}?v=${u.avatar_ver}&amp;still=1"` : '';
+    return `<span class="avatar has-img ${size}" title="${esc(name)}"><img src="/avatar/${u.id}?v=${u.avatar_ver}" alt="" loading="lazy"${still}></span>`;
   }
   return `<span class="avatar ${size}" style="--h:${hue(name)}" title="${esc(name)}">${initials(name)}</span>`;
 }
 
-// A member's name in the color they picked.
+// A member's name in the color, font and effect they picked.
 export function nameTag(name) {
   const u = lookup(name);
-  return u && COLOR_OK.test(u.name_color || '') ? `<span class="uname" style="color:${u.name_color}">${esc(name)}</span>` : esc(name);
+  if (!u) return esc(name);
+  const l = lookOf(u);
+  return l.plain ? esc(name) : `<span class="${l.cls}"${l.style ? ` style="${l.style}"` : ''}>${esc(name)}</span>`;
 }
 
 // An exact date and time. The server only knows UTC, so the page script (app.js) swaps in the viewer's
@@ -95,6 +102,7 @@ export function layout({ title, user, active = '', body, csrf = '' }) {
       ${user.is_admin ? `<a href="/admin" class="${active === 'admin' ? 'on' : ''}">Members</a>` : ''}
     </nav>
     <div class="me">
+      <a href="/notifications" class="bell${active === 'notifications' ? ' on' : ''}" id="bell" title="Notifications" aria-label="Notifications"><span aria-hidden="true">🔔</span><span id="bell-count" class="count-badge" ${user.unread ? '' : 'hidden'}>${user.unread > 9 ? '9+' : user.unread || ''}</span></a>
       <a href="/account" class="me-link" title="Your account">${avatar(user.display_name, 'sm')}<span class="me-name">${esc(user.display_name)}</span></a>
       <form method="post" action="/logout"><input type="hidden" name="_csrf" value="${esc(csrf)}"><button class="link">Sign out</button></form>
     </div>` : '';
@@ -102,12 +110,22 @@ export function layout({ title, user, active = '', body, csrf = '' }) {
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#040a07">
 <title>${esc(title)} · ${esc(SITE_NAME)}</title>
 <link rel="stylesheet" href="/static/css/style.css">
-${user ? `<meta name="csrf" content="${esc(csrf)}"><meta name="me" content="${esc(user.id)}">` : ''}
+<link rel="stylesheet" href="/static/css/fonts.css">
+${user ? `<meta name="csrf" content="${esc(csrf)}"><meta name="me" content="${esc(user.id)}">${user.is_admin ? '<meta name="admin" content="1">' : ''}` : ''}
 <link rel="icon" type="image/png" href="/static/img/favicon.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/static/img/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Smiths">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<script src="/static/js/prefs.js"></script>
+${user ? '<script src="/static/js/notify.js" defer></script>' : ''}
 </head>
 <body>
 <header class="top">

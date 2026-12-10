@@ -6,10 +6,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDb } from './db.js';
-import { esc, richText, when, avatar, nameTag, fullTime, layout, brand, setDirectory } from './views.js';
+import { esc, when, avatar, nameTag, layout, brand, setDirectory, SITE_NAME } from './views.js';
 import { mountFiles } from './files.js';
 import { mountChat, chatSnippet } from './chatapi.js';
 import { mountProfile } from './profile.js';
+import { createMentions, isReserved } from './mentions.js';
+import { createPush } from './push.js';
+import { createNotifier, mountNotify, snippet } from './notify.js';
+import { createDiscord, mountDiscord } from './discord.js';
+import { createPolls, mountPolls } from './polls.js';
+import { mountForum } from './forum.js';
+import { mountGroups } from './groups.js';
 import * as cf from './cryptofiles.js';
 import { landingPage, ROBOTS_TXT, LLMS_TXT, SITEMAP_XML } from './public-pages.js';
 
@@ -30,7 +37,12 @@ fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 const db = openDb(DATA_DIR);
 const now = () => Date.now();
 const q = (sql) => db.prepare(sql);
-const tx = (fn) => { db.exec('BEGIN'); try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; } };
+let txDepth = 0; // a transaction started inside another one simply joins it
+const tx = (fn) => {
+  if (txDepth > 0) return fn();
+  db.exec('BEGIN'); txDepth += 1;
+  try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; } finally { txDepth -= 1; }
+};
 
 // Who did what and when. Kept in the database so the admin can look back at it.
 const audit = (userId, action, targetId = null, detail = {}) => {
@@ -43,13 +55,21 @@ let dirCache = { at: 0, map: new Map() };
 function userDirectory() {
   if (Date.now() - dirCache.at > 3000) {
     const map = new Map();
-    for (const u of q('SELECT id, display_name, avatar_file, avatar_ver, name_color, status_emoji, status_text FROM users').all()) map.set(u.display_name.toLowerCase(), u);
+    for (const u of q('SELECT id, display_name, avatar_file, avatar_ver, avatar_still, avatar_anim, name_color, name_color2, name_font, name_effect, status_emoji, status_text FROM users').all()) map.set(u.display_name.toLowerCase(), u);
     dirCache = { at: Date.now(), map };
   }
   return dirCache.map;
 }
 const refreshDirectory = () => { dirCache.at = 0; };
 setDirectory(userDirectory);
+
+// Alerts, push, the optional Discord feed, @mentions and polls (each one is its own file).
+const ONLINE_MS = ONLINE_WINDOW_MS;
+const push = createPush({ q, now });
+const notifier = createNotifier({ q, now }, push);
+const discord = createDiscord({ q, now });
+const mentions = createMentions({ q, now, onlineMs: ONLINE_MS });
+const polls = createPolls({ q, now, tx });
 
 // ---------- passwords & tokens ----------
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
@@ -78,6 +98,8 @@ function passwordProblem(pw, confirm) {
 const cleanName = (s, max = 40) => String(s || '').trim().replace(/\s+/g, ' ').slice(0, max);
 const cleanUsername = (s) => String(s || '').trim().toLowerCase();
 const usernameOk = (u) => /^[a-z0-9._-]{3,24}$/.test(u);
+// @everyone, @here and @admins are special words, and group names are @words too, so members can't use them.
+const usernameTaken = (u) => isReserved(u) || !!q('SELECT 1 FROM groups WHERE slug = ?').get(u);
 
 // ---------- sessions (random token in a cookie, stored hashed in the database) ----------
 function cookieToken(req) {
@@ -134,6 +156,24 @@ app.get('/robots.txt', (req, res) => res.type('text').send(ROBOTS_TXT));
 const publicHeaders = (res) => { res.setHeader('X-Robots-Tag', 'index, follow'); res.setHeader('Cache-Control', 'public, max-age=300'); };
 app.get('/llms.txt', (req, res) => { publicHeaders(res); res.type('text/plain; charset=utf-8').send(LLMS_TXT); });
 app.get('/sitemap.xml', (req, res) => { publicHeaders(res); res.type('application/xml').send(SITEMAP_XML); });
+// The service worker receives push alerts; the manifest lets phones add the site to the Home Screen.
+app.get('/sw.js', (req, res) => {
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Service-Worker-Allowed', '/');
+  res.type('application/javascript; charset=utf-8').sendFile(path.join(here, 'public', 'sw.js'));
+});
+app.get('/manifest.webmanifest', (req, res) => {
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  res.type('application/manifest+json').send(JSON.stringify({
+    name: SITE_NAME, short_name: 'Smiths', description: 'A private family site: forum, photos and files, and chat.',
+    start_url: '/', scope: '/', display: 'standalone', orientation: 'any', background_color: '#040a07', theme_color: '#040a07',
+    icons: [
+      { src: '/static/img/icon-192.png', sizes: '192x192', type: 'image/png' },
+      { src: '/static/img/icon-512.png', sizes: '512x512', type: 'image/png' },
+      { src: '/static/img/icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+    ],
+  }));
+});
 
 app.use((req, res, next) => {
   const t = cookieToken(req);
@@ -179,6 +219,7 @@ app.post('/setup', (req, res) => {
   if (!SETUP_CODE || sha(code) !== sha(SETUP_CODE)) { recordFail(ip); return res.status(401).send(setupPage('Wrong setup code.', v)); }
   if (!v.display_name) return res.status(400).send(setupPage('Please enter your name.', v));
   if (!usernameOk(v.username)) return res.status(400).send(setupPage('Usernames are 3 to 24 letters, numbers, dots, dashes or underscores.', v));
+  if (usernameTaken(v.username)) return res.status(400).send(setupPage('That username is reserved. Pick another.', v));
   const problem = passwordProblem(String(req.body.password || ''), String(req.body.confirm || ''));
   if (problem) return res.status(400).send(setupPage(problem, v));
   const id = Number(q('INSERT INTO users (username, display_name, pass_hash, is_admin, created_at) VALUES (?,?,?,1,?)')
@@ -278,7 +319,7 @@ app.post('/join/:t', (req, res) => {
   }
   const username = cleanUsername(req.body.username);
   if (!usernameOk(username)) return res.status(400).send(joinPage(inv, req.params.t, 'Usernames are 3 to 24 letters, numbers, dots, dashes or underscores.', username));
-  if (q('SELECT 1 FROM users WHERE username = ?').get(username)) return res.status(400).send(joinPage(inv, req.params.t, 'That username is taken. Try another.', username));
+  if (q('SELECT 1 FROM users WHERE username = ?').get(username) || usernameTaken(username)) return res.status(400).send(joinPage(inv, req.params.t, 'That username is taken. Try another.', username));
   if (q('SELECT 1 FROM users WHERE display_name = ?').get(inv.display_name)) return res.status(400).send(joinPage(inv, req.params.t, 'Someone already has this name. Ask the admin for a new invite.', username));
   if (problem) return res.status(400).send(joinPage(inv, req.params.t, problem, username));
   const id = Number(q('INSERT INTO users (username, display_name, pass_hash, is_admin, created_at) VALUES (?,?,?,?,?)')
@@ -299,7 +340,12 @@ app.get('/', (req, res, next) => {
 // ---------- everything below needs a signed-in member ----------
 app.use((req, res, next) => {
   if (req.user) {
-    q('UPDATE users SET last_seen = ? WHERE id = ?').run(now(), req.user.id);
+    const t = now();
+    // A visible page adds ?f=1 to its background requests. Members with a visible page get in-page alerts
+    // instead of a push on top of them (see notify.js).
+    if (req.query.f === '1' && req.method === 'GET' && req.path.startsWith('/api/')) q('UPDATE users SET last_seen = ?, focus_at = ? WHERE id = ?').run(t, t, req.user.id);
+    else q('UPDATE users SET last_seen = ? WHERE id = ?').run(t, req.user.id);
+    if (!req.path.startsWith('/api/')) req.user.unread = notifier.unreadCount(req.user.id);
     return next();
   }
   if (req.path.startsWith('/api/')) return res.status(401).json({ error: 'signed out' });
@@ -321,10 +367,34 @@ const requireAdmin = (req, res, next) => (req.user.is_admin ? next() : res.statu
 const onlineNames = () => q('SELECT display_name FROM users WHERE last_seen > ? AND disabled = 0 ORDER BY display_name').all(now() - ONLINE_WINDOW_MS).map((r) => r.display_name);
 
 const ctx = {
-  db, q, tx, now, audit, page, csrfField, csrfOk, canDelete, requireAdmin, onlineNames, refreshDirectory, userDirectory,
+  db, q, tx, now, when, audit, page, csrfField, csrfOk, canDelete, requireAdmin, onlineNames, refreshDirectory, userDirectory,
   UPLOAD_DIR, DATA_DIR, MAX_UPLOAD_MB, ONLINE_WINDOW_MS, tooManyTries, recordFail,
   hashPassword, checkPassword, passwordProblem, endAllSessions, startSession,
 };
+// New files in the Photos & files area: tell the people who asked to hear about them (never with file names).
+ctx.onUploaded = ({ user, count, folder, folderId }) => {
+  if (!count) return;
+  const others = mentions.users().map((u) => u.id).filter((id) => id !== user.id);
+  const url = folderId ? `/media?folder=${folderId}` : '/media';
+  notifier.notify({
+    to: others, type: 'files', actor: user.id, title: (n) => (n > 1 ? `${n} new uploads in Photos & files` : `${user.display_name} added ${count} file${count === 1 ? '' : 's'}`),
+    body: `${count} file${count === 1 ? '' : 's'} in ${folder}`, url, ref: 'files', merge: true, pushEvery: 120_000,
+  });
+  discord.post('files', { title: `🖼️ ${user.display_name} added ${count} file${count === 1 ? '' : 's'} to ${folder}`, url, author: user.display_name });
+};
+// Opening the files page means the "new files" alerts have been seen.
+ctx.onFilesViewed = (user) => { notifier.markRead(user.id, { sql: "type = 'files'" }); };
+// A poll closed (by hand or by its deadline): the person who made it and everyone who voted hear the result.
+polls.hooks.closed.push((pollId) => {
+  try {
+    const p = q('SELECT * FROM polls WHERE id = ?').get(pollId); if (!p) return;
+    const chatRow = q('SELECT id FROM chat WHERE poll_id = ?').get(pollId);
+    const url = p.thread_id ? `/forum/${p.thread_id}#poll` : chatRow ? `/chat?m=${chatRow.id}` : '/chat';
+    const voters = q('SELECT DISTINCT user_id FROM poll_votes WHERE poll_id = ?').all(pollId).map((r) => r.user_id);
+    notifier.notify({ to: [p.created_by, ...voters].filter(Boolean), type: 'poll', title: `Poll closed: ${snippet(p.question, 80)}`, body: polls.resultText(polls.shape(pollId, 0)), url, ref: `pollclosed:${pollId}` });
+  } catch (e) { console.error('poll result alert failed:', e.message); }
+});
+setInterval(() => { try { polls.closeDue(); } catch (e) { console.error('poll timer failed:', e.message); } }, Number(process.env.POLL_TICK_MS) || 30_000).unref();
 
 // ---------- members (admin) ----------
 function adminPage(req, { link = '', linkFor = '', error = '' } = {}) {
@@ -333,7 +403,7 @@ function adminPage(req, { link = '', linkFor = '', error = '' } = {}) {
                      WHERE i.expires_at > ? ORDER BY i.created_at DESC`).all(now());
   return page(req, {
     title: 'Members', active: 'admin', body: `
-    <div class="page-head"><h1>Members</h1><span class="row"><span class="muted">${users.length} account${users.length === 1 ? '' : 's'}</span><a class="btn small" href="/admin/activity">Activity log (who uploaded what)</a></span></div>
+    <div class="page-head"><h1>Members</h1><span class="row"><span class="muted">${users.length} account${users.length === 1 ? '' : 's'}</span><a class="btn small" href="/admin/activity">Activity log (who uploaded what)</a><a class="btn small" href="/admin/groups">Ping groups</a><a class="btn small" href="/admin/boards">Forum boards</a><a class="btn small" href="/admin/discord">Discord feed</a></span></div>
     ${link ? `<section class="card linkbox">
       <h2>Link for ${esc(linkFor)}</h2>
       <p class="muted">Send this to them by text or email. It works once and expires in ${INVITE_DAYS} days. It won't be shown again.</p>
@@ -447,7 +517,7 @@ app.get('/', (req, res) => {
   const threads = q(`SELECT t.*, u.display_name AS author, (SELECT COUNT(*) FROM posts p WHERE p.thread_id = t.id) - 1 AS replies
                      FROM threads t JOIN users u ON u.id = t.user_id ORDER BY last_activity DESC LIMIT 5`).all();
   const photos = q("SELECT * FROM files WHERE kind IN ('photo','video') AND is_private = 0 ORDER BY id DESC LIMIT 8").all();
-  const chat = q('SELECT c.*, u.display_name AS author FROM chat c JOIN users u ON u.id = c.user_id WHERE c.deleted = 0 ORDER BY c.id DESC LIMIT 4').all().reverse();
+  const chat = q('SELECT c.*, u.display_name AS author FROM chat c JOIN users u ON u.id = c.user_id WHERE c.deleted = 0 AND c.thread_root IS NULL ORDER BY c.id DESC LIMIT 4').all().reverse();
   const mentions = q('SELECT COUNT(*) AS n FROM chat_mentions m JOIN chat c ON c.id = m.chat_id WHERE m.user_id = ? AND m.chat_id > ? AND c.deleted = 0').get(req.user.id, q('SELECT mention_read FROM users WHERE id = ?').get(req.user.id).mention_read).n;
   const online = onlineNames().filter((n) => n !== req.user.display_name);
   const first = req.user.display_name.split(' ')[0];
@@ -482,98 +552,17 @@ app.get('/', (req, res) => {
   }));
 });
 
-// ---------- forum ----------
-app.get('/forum', (req, res) => {
-  const threads = q(`SELECT t.*, u.display_name AS author, (SELECT COUNT(*) FROM posts p WHERE p.thread_id = t.id) - 1 AS replies,
-                       (SELECT u2.display_name FROM posts p JOIN users u2 ON u2.id = p.user_id WHERE p.thread_id = t.id ORDER BY p.id DESC LIMIT 1) AS last_author
-                     FROM threads t JOIN users u ON u.id = t.user_id ORDER BY last_activity DESC`).all();
-  res.send(page(req, {
-    title: 'Forum', active: 'forum', body: `
-    <div class="page-head"><h1>Forum</h1><button class="btn primary" data-toggle="#new-thread">Start a thread</button></div>
-    <form id="new-thread" class="card stack" method="post" action="/forum" enctype="multipart/form-data" data-upload hidden>
-      ${csrfField(req)}
-      <label>Title<input name="title" required maxlength="140" placeholder="What's it about?"></label>
-      <label>Message<textarea name="body" required rows="5" maxlength="20000"></textarea></label>
-      ${uploadInput()}
-      <div><button class="btn primary">Post thread</button></div>
-    </form>
-    ${threads.length ? `<ul class="threads">${threads.map((t) => `
-      <li class="card thread-row">
-        ${avatar(t.author)}
-        <div class="grow"><a class="thread-title" href="/forum/${t.id}">${esc(t.title)}</a>
-        <div class="muted">Started by ${nameTag(t.author)} · ${when(t.created_at)}</div></div>
-        <div class="thread-meta"><b>${t.replies}</b> repl${t.replies === 1 ? 'y' : 'ies'}<div class="muted">${t.replies ? `${esc(t.last_author)}, ` : ''}${when(t.last_activity)}</div></div>
-      </li>`).join('')}</ul>` : '<p class="muted center">No threads yet. Start the first one!</p>'}`,
-  }));
-});
+// ---------- notifications, polls, groups, the optional Discord feed (own files) ----------
+mountNotify(app, ctx, notifier, push);
+mountPolls(app, ctx, polls);
+mountGroups(app, ctx);
+mountDiscord(app, ctx, discord);
 
-app.post('/forum', withUpload('files'), (req, res) => {
-  const title = String(req.body.title || '').trim().slice(0, 140);
-  const body = String(req.body.body || '').trim().slice(0, 20000);
-  if (!title || (!body && !(req.files || []).length)) return res.status(400).send('A thread needs a title and a message.');
-  const t = now();
-  const threadId = Number(q('INSERT INTO threads (title, user_id, created_at, last_activity) VALUES (?,?,?,?)').run(title, req.user.id, t, t).lastInsertRowid);
-  const postId = Number(q('INSERT INTO posts (thread_id, user_id, body, created_at) VALUES (?,?,?,?)').run(threadId, req.user.id, body, t).lastInsertRowid);
-  saveFiles(req, { postId, folderId: systemFolder('forum'), via: 'forum' });
-  res.redirect(`/forum/${threadId}`);
-});
-
-app.get('/forum/:id', (req, res) => {
-  const t = q('SELECT * FROM threads WHERE id = ?').get(Number(req.params.id));
-  if (!t) return res.status(404).send(page(req, { title: 'Not found', body: '<p>That thread does not exist. <a href="/forum">Back to the forum</a></p>' }));
-  const posts = q('SELECT p.*, u.display_name AS author FROM posts p JOIN users u ON u.id = p.user_id WHERE thread_id = ? ORDER BY p.id').all(t.id);
-  const files = q('SELECT * FROM files WHERE post_id IN (SELECT id FROM posts WHERE thread_id = ?) ORDER BY id').all(t.id);
-  const byPost = files.reduce((m, f) => m.set(f.post_id, [...(m.get(f.post_id) || []), f]), new Map());
-  res.send(page(req, {
-    title: t.title, active: 'forum', body: `
-    <p><a href="/forum" class="muted">← All threads</a></p>
-    <h1>${esc(t.title)}</h1>
-    <div class="posts">${posts.map((p, i) => `
-      <article class="card post" id="p${p.id}">
-        <header>${avatar(p.author)}<div><b>${nameTag(p.author)}</b><div class="muted">${fullTime(p.created_at)}</div></div>
-        ${canDelete(req, p.user_id) ? `<form method="post" action="/forum/post/${p.id}/delete" class="push" data-confirm="${i === 0 ? 'Delete this whole thread and all replies?' : 'Delete this reply?'}">${csrfField(req)}<button class="link danger">Delete</button></form>` : ''}
-        </header>
-        <div class="body">${richText(p.body)}</div>
-        ${attachmentsHtml(byPost.get(p.id) || [])}
-      </article>`).join('')}</div>
-    <form class="card stack" method="post" action="/forum/${t.id}/reply" enctype="multipart/form-data" data-upload>
-      ${csrfField(req)}
-      <label>Write a reply<textarea name="body" rows="4" maxlength="20000"></textarea></label>
-      ${uploadInput()}
-      <div><button class="btn primary">Reply</button></div>
-    </form>`,
-  }));
-});
-
-app.post('/forum/:id/reply', withUpload('files'), (req, res) => {
-  const t = q('SELECT id FROM threads WHERE id = ?').get(Number(req.params.id));
-  const body = String(req.body.body || '').trim().slice(0, 20000);
-  if (!t || (!body && !(req.files || []).length)) {
-    (req.files || []).forEach((f) => fs.rmSync(f.path, { force: true }));
-    return res.redirect(t ? `/forum/${t.id}` : '/forum');
-  }
-  const ts = now();
-  const postId = Number(q('INSERT INTO posts (thread_id, user_id, body, created_at) VALUES (?,?,?,?)').run(t.id, req.user.id, body, ts).lastInsertRowid);
-  q('UPDATE threads SET last_activity = ? WHERE id = ?').run(ts, t.id);
-  saveFiles(req, { postId, folderId: systemFolder('forum'), via: 'forum' });
-  res.redirect(`/forum/${t.id}#p${postId}`);
-});
-
-app.post('/forum/post/:id/delete', (req, res) => {
-  const p = q('SELECT * FROM posts WHERE id = ?').get(Number(req.params.id));
-  if (!p || !canDelete(req, p.user_id)) return res.status(403).send('You can only delete your own posts.');
-  const first = q('SELECT MIN(id) AS id FROM posts WHERE thread_id = ?').get(p.thread_id).id;
-  // Photos and files from deleted posts stay in "Photos & files".
-  if (first === p.id) {
-    q('DELETE FROM threads WHERE id = ?').run(p.thread_id);
-    return res.redirect('/forum');
-  }
-  q('DELETE FROM posts WHERE id = ?').run(p.id);
-  res.redirect(`/forum/${p.thread_id}`);
-});
+// ---------- forum: boards, threads, pinned and locked threads (forum.js) ----------
+mountForum(app, ctx, F, { mentions, notifier, discord, polls });
 
 // ---------- live chat (chatapi.js) ----------
-mountChat(app, ctx, F);
+mountChat(app, ctx, F, { mentions, notifier, discord, polls });
 
 app.use((req, res) => res.status(404).send(page(req, { title: 'Not found', body: '<p>Nothing here. <a href="/">Go home</a></p>' })));
 

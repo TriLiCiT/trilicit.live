@@ -90,22 +90,24 @@ document.querySelectorAll('form[data-upload]').forEach((form) => {
   });
 });
 
-// Red dot on "Chat" when there are messages you have not seen, and a count for messages that mention you.
+// Asks the site what is new every few seconds: a red dot on "Chat" for messages you have not seen, a count for
+// messages that mention you, and the bell. notify.js listens for the answer ("smiths:status") to pop up alerts.
 const dot = document.getElementById('chat-dot');
 const badge = document.getElementById('mention-badge');
-async function checkChat() {
-  if (!dot || location.pathname === '/chat') return;
+async function checkStatus() {
   try {
-    const r = await fetch('/api/status');
+    const r = await fetch(document.hidden ? '/api/status' : '/api/status?f=1', { cache: 'no-store' });
     if (!r.ok) return;
-    const { latestChat, mentions } = await r.json();
-    if (badge) { badge.hidden = !mentions; badge.textContent = mentions > 9 ? '9+' : String(mentions); }
-    dot.hidden = mentions > 0 || !(latestChat > Number(localStorage.getItem('chatSeen') || 0));
-  } catch {}
+    const st = await r.json();
+    document.dispatchEvent(new CustomEvent('smiths:status', { detail: st }));
+    if (!dot || location.pathname === '/chat') return;
+    if (badge) { badge.hidden = !st.mentions; badge.textContent = st.mentions > 9 ? '9+' : String(st.mentions); }
+    dot.hidden = st.mentions > 0 || !(st.latestChat > Number(localStorage.getItem('chatSeen') || 0));
+  } catch { /* offline: try again next time */ }
 }
-checkChat();
-setInterval(checkChat, 15000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) checkChat(); });
+checkStatus();
+(function loop() { setTimeout(() => { checkStatus(); loop(); }, document.hidden ? 30000 : 10000); })();
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkStatus(); });
 
 // Copy buttons on the Members page.
 document.querySelectorAll('[data-copy]').forEach((btn) => {

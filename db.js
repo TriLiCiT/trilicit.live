@@ -186,4 +186,154 @@ function migrate(db) {
   // Files that came from forum posts before folders existed belong in the forum folder
   const forum = db.prepare("SELECT id FROM folders WHERE kind = 'forum'").get();
   if (forum) db.prepare('UPDATE files SET folder_id = ? WHERE folder_id IS NULL AND post_id IS NOT NULL').run(forum.id);
+
+  migrateSocial(db);
+}
+
+// ---- Profiles, notifications, forum boards, polls, chat threads and groups ----
+function migrateSocial(db) {
+  // Profile looks: animated photos (a still copy is kept for "pause animations"), name font and effect
+  addColumn(db, 'users', 'avatar_still', 'TEXT');
+  addColumn(db, 'users', 'avatar_anim', 'INTEGER NOT NULL DEFAULT 0');
+  addColumn(db, 'users', 'name_font', "TEXT NOT NULL DEFAULT ''");
+  addColumn(db, 'users', 'name_color2', "TEXT NOT NULL DEFAULT ''");
+  addColumn(db, 'users', 'name_effect', "TEXT NOT NULL DEFAULT ''");
+  addColumn(db, 'users', 'focus_at', 'INTEGER NOT NULL DEFAULT 0'); // last time a visible page of theirs asked for updates
+
+  db.exec(`
+    -- Small text settings the site keeps for itself (push keys, Discord feed choices). Never committed to Git.
+    CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+
+    -- What each member wants to hear about, and when to stay quiet.
+    CREATE TABLE IF NOT EXISTS notify_prefs (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      prefs TEXT NOT NULL DEFAULT '{}',
+      quiet_start INTEGER,            -- minutes after midnight in the member's own time zone, or NULL for no quiet hours
+      quiet_end INTEGER,
+      tz TEXT NOT NULL DEFAULT '',
+      show_text INTEGER NOT NULL DEFAULT 1,
+      allow_pings INTEGER NOT NULL DEFAULT 1
+    );
+
+    -- The bell. One row per thing worth knowing about; busy things (chat, replies) are merged into one row.
+    CREATE TABLE IF NOT EXISTS notifications (
+      id INTEGER PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      type TEXT NOT NULL,
+      actor_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      title TEXT NOT NULL,
+      body TEXT NOT NULL DEFAULT '',
+      url TEXT NOT NULL DEFAULT '/',
+      ref TEXT NOT NULL DEFAULT '',
+      count INTEGER NOT NULL DEFAULT 1,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      pushed_at INTEGER NOT NULL DEFAULT 0,
+      read_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS notifications_user ON notifications(user_id, id DESC);
+    CREATE INDEX IF NOT EXISTS notifications_ref ON notifications(user_id, type, ref, read_at);
+
+    -- Phones and browsers that asked for push alerts. One member can have several devices.
+    CREATE TABLE IF NOT EXISTS push_subs (
+      id INTEGER PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      endpoint TEXT NOT NULL UNIQUE,
+      p256dh TEXT NOT NULL,
+      auth TEXT NOT NULL,
+      ua TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      last_ok INTEGER NOT NULL DEFAULT 0,
+      fails INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS push_subs_user ON push_subs(user_id);
+
+    -- Forum boards (General, Plans, Recipes...) hold the threads.
+    CREATE TABLE IF NOT EXISTS boards (
+      id INTEGER PRIMARY KEY,
+      name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      description TEXT NOT NULL DEFAULT '',
+      icon TEXT NOT NULL DEFAULT '',
+      position INTEGER NOT NULL DEFAULT 0,
+      is_default INTEGER NOT NULL DEFAULT 0,
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at INTEGER NOT NULL
+    );
+
+    -- Polls live in a chat message (chat.poll_id) or in a forum thread (polls.thread_id).
+    CREATE TABLE IF NOT EXISTS polls (
+      id INTEGER PRIMARY KEY,
+      question TEXT NOT NULL,
+      multiple INTEGER NOT NULL DEFAULT 0,
+      anonymous INTEGER NOT NULL DEFAULT 0,
+      closes_at INTEGER,
+      closed_at INTEGER,
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at INTEGER NOT NULL,
+      thread_id INTEGER REFERENCES threads(id) ON DELETE CASCADE,
+      closed_notified INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS poll_options (
+      id INTEGER PRIMARY KEY,
+      poll_id INTEGER NOT NULL REFERENCES polls(id) ON DELETE CASCADE,
+      label TEXT NOT NULL,
+      position INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS poll_options_poll ON poll_options(poll_id, position);
+    CREATE TABLE IF NOT EXISTS poll_votes (
+      poll_id INTEGER NOT NULL REFERENCES polls(id) ON DELETE CASCADE,
+      option_id INTEGER NOT NULL REFERENCES poll_options(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (option_id, user_id)
+    );
+    CREATE INDEX IF NOT EXISTS poll_votes_poll ON poll_votes(poll_id, user_id);
+
+    -- Ping groups the admin makes (@cousins, @kids...).
+    CREATE TABLE IF NOT EXISTS groups (
+      id INTEGER PRIMARY KEY,
+      slug TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      name TEXT NOT NULL,
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS group_members (
+      group_id INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      PRIMARY KEY (group_id, user_id)
+    );
+    CREATE INDEX IF NOT EXISTS group_members_user ON group_members(user_id);
+
+    -- Which chat thread replies each member has already seen.
+    CREATE TABLE IF NOT EXISTS chat_thread_reads (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      root_id INTEGER NOT NULL REFERENCES chat(id) ON DELETE CASCADE,
+      read_id INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (user_id, root_id)
+    );
+  `);
+
+  // Chat threads and polls
+  addColumn(db, 'chat', 'thread_root', 'INTEGER REFERENCES chat(id) ON DELETE CASCADE');
+  addColumn(db, 'chat', 'poll_id', 'INTEGER REFERENCES polls(id) ON DELETE SET NULL');
+  db.exec('CREATE INDEX IF NOT EXISTS chat_thread ON chat(thread_root, id)');
+
+  // Forum: boards, pinned and locked threads
+  const firstRun = !db.prepare("SELECT 1 FROM boards LIMIT 1").get();
+  if (firstRun) {
+    const freshSite = !db.prepare('SELECT 1 FROM threads LIMIT 1').get() && !db.prepare('SELECT 1 FROM users LIMIT 1').get();
+    const add = db.prepare('INSERT INTO boards (name, description, icon, position, is_default, created_at) VALUES (?,?,?,?,?,?)');
+    add.run('General', 'Anything and everything', '💬', 0, 1, Date.now());
+    if (freshSite) {
+      add.run('Plans & events', 'Get-togethers, trips and who is bringing what', '📅', 1, 0, Date.now());
+      add.run('Recipes & food', 'What we are cooking and eating', '🍳', 2, 0, Date.now());
+      add.run('Photos & memories', 'Stories behind the pictures', '📸', 3, 0, Date.now());
+    }
+  }
+  addColumn(db, 'threads', 'board_id', 'INTEGER REFERENCES boards(id) ON DELETE SET NULL');
+  addColumn(db, 'threads', 'pinned', 'INTEGER NOT NULL DEFAULT 0');
+  addColumn(db, 'threads', 'locked', 'INTEGER NOT NULL DEFAULT 0');
+  const def = db.prepare('SELECT id FROM boards WHERE is_default = 1').get() || db.prepare('SELECT id FROM boards ORDER BY position, id LIMIT 1').get();
+  db.prepare('UPDATE threads SET board_id = ? WHERE board_id IS NULL').run(def.id);
+  db.exec('CREATE INDEX IF NOT EXISTS threads_board ON threads(board_id, pinned DESC, last_activity DESC)');
 }

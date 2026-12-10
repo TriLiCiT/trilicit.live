@@ -280,6 +280,7 @@ export function mountFiles(app, ctx) {
   }
 
   app.get('/media', (req, res) => {
+    try { ctx.onFilesViewed?.(req.user); } catch (e) { console.error('files alert clear failed:', e.message); }
     const folderId = Number(req.query.folder) || 0;
     const cur = folderId ? getFolder(folderId) : null;
     if (folderId && !cur) return res.redirect('/media?e=gone');
@@ -409,7 +410,10 @@ export function mountFiles(app, ctx) {
       }
     }
     if (!files.length) return done(folderId);
-    saveFiles(req, { caption: String(req.body.caption || '').trim().slice(0, 300), folderId, via: 'files' });
+    const ids = saveFiles(req, { caption: String(req.body.caption || '').trim().slice(0, 300), folderId, via: 'files' });
+    // Lets the site tell people about new uploads. Never with file names, and private files are not announced at all.
+    const publicCount = ids.length ? q(`SELECT COUNT(*) AS n FROM files WHERE is_private = 0 AND id IN (${ids.map(() => '?').join(',')})`).get(...ids).n : 0;
+    try { ctx.onUploaded?.({ user: req.user, count: publicCount, folderId, folder: folderLabel(folderId) }); } catch (e) { console.error('upload alert failed:', e.message); }
     done(folderId);
   });
 
