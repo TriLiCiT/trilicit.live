@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TriLiCiT.Live - Upload Files</title>
+    <!-- Links your existing external stylesheet -->
+    <link rel="stylesheet" href="../css/home.css">
+</head>
+<body>
+
+    <nav>
+        <div class="nav-container">
+            <div class="logo">
+                <a href="#"><img src="../images/trililogo.png" alt="TriLiCiT.Live Logo"></a>
+            </div>
+            <ul class="nav-links">
+                <!-- Linked back to your homepage -->
+                <li><a href="../html/home.html">Home</a></li>
+                
+                <li class="dropdown">
+                    <button class="dropdown-toggle" id="dropdownBtn">Links ▾</button>
+                    <ul class="dropdown-menu" id="dropdownMenu">
+                        <li><a href="#">Videos-Coming Soon</a></li>
+                        <li><a href="#">Photos-Coming Soon</a></li>
+                        <li><a href="../html/upload.html">Upload Files</a></li>
+                    </ul>
+                </li>
+                
+                <li><a href="../html/about.html">About</a></li>
+            </ul>
+        </div>
+    </nav>
+
+    <main>
+        <h1>Upload to Private Storage</h1>
+        <p>TriLiCiT.Live's secure gateway for family & friends to upload files to our private storage.</p>
+        <p class="attention">AS OF 7-14-2026 I DO NOT HAVE THIS FUNCTION WORKING YET. WHEN THIS MESSAGE COMES DOWN, THE UPLOAD FUNCTIONALITY WILL BE AVAILABLE.</p>
+        
+        <!-- Interactive Drag & Drop Box -->
+        <div class="upload-container" id="dropZone">
+            <p>Drag & Drop files here or <span class="browse-text">Browse</span></p>
+            <input type="file" id="fileInput" multiple style="display: none;">
+        </div>
+
+        <!-- File List Preview Section -->
+        <div class="file-list-section" id="fileListSection" style="display: none;">
+            <h3>TriLiCiT.Live Upload Queue:</h3>
+            <ul class="file-list" id="fileList"></ul>
+            <button class="upload-btn" id="submitUploadBtn">Upload to our private storage.</button>
+        </div>
+    </main>
+
+    <!-- Links your existing external javascript -->
+    <script src="../js/home.js"></script>
+</body>
+</html>
