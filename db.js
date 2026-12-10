@@ -86,5 +86,104 @@ export function openDb(dataDir) {
       at INTEGER NOT NULL
     );
   `);
+  migrate(db);
   return db;
+}
+
+// ---- Upgrades. Safe to run on every start: each step checks before it changes anything,
+// so a database made by an older version is brought up to date without losing a thing. ----
+const hasColumn = (db, table, col) => db.prepare(`PRAGMA table_info(${table})`).all().some((r) => r.name === col);
+function addColumn(db, table, col, def) {
+  if (!hasColumn(db, table, col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+}
+
+function migrate(db) {
+  // Profiles
+  addColumn(db, 'users', 'avatar_file', 'TEXT');
+  addColumn(db, 'users', 'avatar_ver', 'INTEGER NOT NULL DEFAULT 0');
+  addColumn(db, 'users', 'name_color', "TEXT NOT NULL DEFAULT ''");
+  addColumn(db, 'users', 'bio', "TEXT NOT NULL DEFAULT ''");
+  addColumn(db, 'users', 'status_emoji', "TEXT NOT NULL DEFAULT ''");
+  addColumn(db, 'users', 'status_text', "TEXT NOT NULL DEFAULT ''");
+  addColumn(db, 'users', 'mention_read', 'INTEGER NOT NULL DEFAULT 0');
+
+  db.exec(`
+    -- Folders ("categories") for the file area. kind is '' for normal folders and 'forum' / 'chat'
+    -- for the two the site fills in by itself.
+    CREATE TABLE IF NOT EXISTS folders (
+      id INTEGER PRIMARY KEY,
+      parent_id INTEGER REFERENCES folders(id) ON DELETE SET NULL,
+      name TEXT NOT NULL COLLATE NOCASE,
+      kind TEXT NOT NULL DEFAULT '',
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS folders_unique ON folders(COALESCE(parent_id, 0), name);
+
+    -- Who did what and when (uploads, deletes, moves, private-file unlocks...). Kept even after a file is deleted.
+    CREATE TABLE IF NOT EXISTS audit_log (
+      id INTEGER PRIMARY KEY,
+      at INTEGER NOT NULL,
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      action TEXT NOT NULL,
+      target_id INTEGER,
+      detail TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS audit_at ON audit_log(at DESC);
+    CREATE INDEX IF NOT EXISTS audit_user ON audit_log(user_id, at DESC);
+
+    CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
+
+    CREATE TABLE IF NOT EXISTS chat_mentions (
+      chat_id INTEGER NOT NULL REFERENCES chat(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      PRIMARY KEY (chat_id, user_id)
+    );
+    CREATE INDEX IF NOT EXISTS chat_mentions_user ON chat_mentions(user_id, chat_id);
+
+    CREATE TABLE IF NOT EXISTS chat_reactions (
+      chat_id INTEGER NOT NULL REFERENCES chat(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      emoji TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (chat_id, user_id, emoji)
+    );
+  `);
+
+  // Files: folder + password protection
+  addColumn(db, 'files', 'folder_id', 'INTEGER REFERENCES folders(id) ON DELETE SET NULL');
+  addColumn(db, 'files', 'is_private', 'INTEGER NOT NULL DEFAULT 0');
+  addColumn(db, 'files', 'enc_meta', 'TEXT');
+  db.exec('CREATE INDEX IF NOT EXISTS files_folder ON files(folder_id, id)');
+
+  // Chat: replies, GIFs, attachments, soft delete, and a change counter so every browser can catch up
+  addColumn(db, 'chat', 'reply_to', 'INTEGER REFERENCES chat(id) ON DELETE SET NULL');
+  addColumn(db, 'chat', 'gif_url', 'TEXT');
+  addColumn(db, 'chat', 'file_id', 'INTEGER REFERENCES files(id) ON DELETE SET NULL');
+  addColumn(db, 'chat', 'deleted', 'INTEGER NOT NULL DEFAULT 0');
+  if (!hasColumn(db, 'chat', 'updated')) {
+    db.exec('ALTER TABLE chat ADD COLUMN updated INTEGER NOT NULL DEFAULT 0');
+    db.exec('UPDATE chat SET updated = id');
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS chat_updated ON chat(updated)');
+  db.exec("INSERT OR IGNORE INTO meta (key, value) VALUES ('chat_rev', (SELECT COALESCE(MAX(updated), 0) FROM chat))");
+
+  // The two folders the site files things into by itself
+  const sys = db.prepare("SELECT 1 FROM folders WHERE kind = ?");
+  const addSys = db.prepare("INSERT INTO folders (parent_id, name, kind, created_by, created_at) VALUES (NULL, ?, ?, NULL, ?)");
+  for (const [kind, name] of [['forum', 'Forum attachments'], ['chat', 'Chat uploads']]) {
+    if (!sys.get(kind)) {
+      let n = name; let i = 2;
+      while (db.prepare('SELECT 1 FROM folders WHERE parent_id IS NULL AND name = ?').get(n)) n = `${name} (${i++})`;
+      addSys.run(n, kind, Date.now());
+    }
+  }
+  // Starter categories, only on a brand-new site (nothing ordinary exists yet)
+  if (!db.prepare("SELECT 1 FROM folders WHERE kind = ''").get()) {
+    const add = db.prepare("INSERT INTO folders (parent_id, name, kind, created_by, created_at) VALUES (NULL, ?, '', NULL, ?)");
+    for (const n of ['Photos', 'Videos', 'Music', 'Documents', 'Family events']) add.run(n, Date.now());
+  }
+  // Files that came from forum posts before folders existed belong in the forum folder
+  const forum = db.prepare("SELECT id FROM folders WHERE kind = 'forum'").get();
+  if (forum) db.prepare('UPDATE files SET folder_id = ? WHERE folder_id IS NULL AND post_id IS NOT NULL').run(forum.id);
 }

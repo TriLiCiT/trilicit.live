@@ -1,13 +1,16 @@
 // Smackdown Smiths: a private family website with a forum, shared photos & files, and live chat.
 // Every family member has their own login. The admin invites people with one-time links.
 import express from 'express';
-import multer from 'multer';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDb } from './db.js';
-import { esc, richText, when, bytes, avatar, layout, brand } from './views.js';
+import { esc, richText, when, avatar, nameTag, fullTime, layout, brand, setDirectory } from './views.js';
+import { mountFiles } from './files.js';
+import { mountChat, chatSnippet } from './chatapi.js';
+import { mountProfile } from './profile.js';
+import * as cf from './cryptofiles.js';
 import { landingPage, ROBOTS_TXT, LLMS_TXT, SITEMAP_XML } from './public-pages.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -27,6 +30,26 @@ fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 const db = openDb(DATA_DIR);
 const now = () => Date.now();
 const q = (sql) => db.prepare(sql);
+const tx = (fn) => { db.exec('BEGIN'); try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; } };
+
+// Who did what and when. Kept in the database so the admin can look back at it.
+const audit = (userId, action, targetId = null, detail = {}) => {
+  try { q('INSERT INTO audit_log (at, user_id, action, target_id, detail) VALUES (?,?,?,?,?)').run(now(), userId, action, targetId, JSON.stringify(detail).slice(0, 2000)); }
+  catch (e) { console.error('audit failed:', e.message); }
+};
+
+// Members' photos and name colors, looked up by display name for every avatar on every page.
+let dirCache = { at: 0, map: new Map() };
+function userDirectory() {
+  if (Date.now() - dirCache.at > 3000) {
+    const map = new Map();
+    for (const u of q('SELECT id, display_name, avatar_file, avatar_ver, name_color, status_emoji, status_text FROM users').all()) map.set(u.display_name.toLowerCase(), u);
+    dirCache = { at: Date.now(), map };
+  }
+  return dirCache.map;
+}
+const refreshDirectory = () => { dirCache.at = 0; };
+setDirectory(userDirectory);
 
 // ---------- passwords & tokens ----------
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
@@ -73,7 +96,7 @@ function startSession(req, res, userId) {
   setCookie(req, res, t, SESSION_DAYS * 86400);
   return csrf;
 }
-const endAllSessions = (userId) => q('DELETE FROM sessions WHERE user_id = ?').run(userId);
+const endAllSessions = (userId) => { q('DELETE FROM sessions WHERE user_id = ?').run(userId); cf.revokeUser(userId); };
 
 function csrfOk(req) {
   const given = String(req.get('x-csrf') || req.body?._csrf || '');
@@ -99,7 +122,7 @@ app.use((req, res, next) => {
   res.setHeader('Referrer-Policy', 'same-origin');
   res.setHeader('X-Robots-Tag', 'noindex, nofollow');
   res.setHeader('Content-Security-Policy',
-    "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; frame-src https://discord.com");
+    "default-src 'self'; img-src 'self' data: blob: https://*.giphy.com https://media.tenor.com https://c.tenor.com; media-src 'self' blob:; connect-src 'self' https://api.giphy.com; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; frame-src https://discord.com");
   next();
 });
 
@@ -199,6 +222,7 @@ app.post('/login', (req, res) => {
 });
 
 app.post('/logout', (req, res) => {
+  if (req.user) cf.revokeUser(req.user.id);
   const t = cookieToken(req);
   if (t) q('DELETE FROM sessions WHERE token_hash = ?').run(sha(t));
   setCookie(req, res, '', 0);
@@ -294,52 +318,22 @@ const csrfField = (req) => `<input type="hidden" name="_csrf" value="${esc(req.c
 const canDelete = (req, ownerId) => ownerId === req.user.id || req.user.is_admin === 1;
 const requireAdmin = (req, res, next) => (req.user.is_admin ? next() : res.status(403).send(page(req, { title: 'Admins only', body: '<p>Only the site admin can open this page.</p>' })));
 
-// ---------- your account ----------
-app.get('/account', (req, res) => res.send(accountPage(req)));
-function accountPage(req, msg = '', error = '') {
-  return page(req, {
-    title: 'Your account', body: `
-    <h1>Your account</h1>
-    <div class="grid-home">
-      <section class="card">
-        <h2>Profile</h2>
-        <p class="row">${avatar(req.user.display_name)} <span><b>${esc(req.user.display_name)}</b><br><span class="muted">Username: ${esc(req.user.username)}${req.user.is_admin ? ' · admin' : ''}</span></span></p>
-        <p class="muted">Only the admin can change display names, so nobody can pretend to be someone else.</p>
-      </section>
-      <section class="card">
-        <h2>Change password</h2>
-        ${msg ? `<p class="ok">${esc(msg)}</p>` : ''}${error ? `<p class="error">${esc(error)}</p>` : ''}
-        <form method="post" action="/account/password" class="stack">
-          ${csrfField(req)}
-          <label>Current password<input name="current" type="password" required autocomplete="current-password"></label>
-          <label>New password<input name="password" type="password" required minlength="8" autocomplete="new-password"></label>
-          <label>New password again<input name="confirm" type="password" required minlength="8" autocomplete="new-password"></label>
-          <div><button class="btn primary">Change password</button></div>
-        </form>
-      </section>
-    </div>`,
-  });
-}
-app.post('/account/password', (req, res) => {
-  const u = q('SELECT pass_hash FROM users WHERE id = ?').get(req.user.id);
-  if (!checkPassword(String(req.body.current || ''), u.pass_hash)) return res.status(400).send(accountPage(req, '', 'Your current password is not right.'));
-  const pw = String(req.body.password || '');
-  const problem = passwordProblem(pw, String(req.body.confirm || ''));
-  if (problem) return res.status(400).send(accountPage(req, '', problem));
-  q('UPDATE users SET pass_hash = ? WHERE id = ?').run(hashPassword(pw), req.user.id);
-  endAllSessions(req.user.id); // signs out other devices
-  req.csrf = startSession(req, res, req.user.id);
-  res.send(accountPage(req, 'Password changed. Your other devices were signed out.'));
-});
+const onlineNames = () => q('SELECT display_name FROM users WHERE last_seen > ? AND disabled = 0 ORDER BY display_name').all(now() - ONLINE_WINDOW_MS).map((r) => r.display_name);
+
+const ctx = {
+  db, q, tx, now, audit, page, csrfField, csrfOk, canDelete, requireAdmin, onlineNames, refreshDirectory, userDirectory,
+  UPLOAD_DIR, DATA_DIR, MAX_UPLOAD_MB, ONLINE_WINDOW_MS, tooManyTries, recordFail,
+  hashPassword, checkPassword, passwordProblem, endAllSessions, startSession,
+};
 
 // ---------- members (admin) ----------
 function adminPage(req, { link = '', linkFor = '', error = '' } = {}) {
-  const users = q('SELECT * FROM users ORDER BY display_name').all();
+  const users = q('SELECT u.*, (SELECT COUNT(*) FROM files f WHERE f.user_id = u.id) AS n_files FROM users u ORDER BY u.display_name').all();
   const pending = q(`SELECT i.*, u.display_name AS for_name FROM invites i LEFT JOIN users u ON u.id = i.user_id
                      WHERE i.expires_at > ? ORDER BY i.created_at DESC`).all(now());
   return page(req, {
     title: 'Members', active: 'admin', body: `
-    <div class="page-head"><h1>Members</h1><span class="muted">${users.length} account${users.length === 1 ? '' : 's'}</span></div>
+    <div class="page-head"><h1>Members</h1><span class="row"><span class="muted">${users.length} account${users.length === 1 ? '' : 's'}</span><a class="btn small" href="/admin/activity">Activity log (who uploaded what)</a></span></div>
     ${link ? `<section class="card linkbox">
       <h2>Link for ${esc(linkFor)}</h2>
       <p class="muted">Send this to them by text or email. It works once and expires in ${INVITE_DAYS} days. It won't be shown again.</p>
@@ -358,11 +352,12 @@ function adminPage(req, { link = '', linkFor = '', error = '' } = {}) {
     <section class="card">
       <h2>Family accounts</h2>
       <div class="table-wrap"><table class="members">
-        <thead><tr><th>Name</th><th>Username</th><th>Last seen</th><th></th></tr></thead>
+        <thead><tr><th>Name</th><th>Username</th><th>Uploads</th><th>Last seen</th><th></th></tr></thead>
         <tbody>${users.map((u) => `
           <tr class="${u.disabled ? 'off' : ''}">
-            <td>${avatar(u.display_name, 'sm')} ${esc(u.display_name)}${u.is_admin ? ' <span class="tag">admin</span>' : ''}${u.disabled ? ' <span class="tag off">blocked</span>' : ''}</td>
+            <td>${avatar(u.display_name, 'sm')} ${nameTag(u.display_name)}${u.is_admin ? ' <span class="tag">admin</span>' : ''}${u.disabled ? ' <span class="tag off">blocked</span>' : ''}</td>
             <td class="mono">${esc(u.username)}</td>
+            <td><a href="/admin/activity?user=${u.id}&amp;action=upload">${u.n_files}</a></td>
             <td class="muted">${u.last_seen ? when(u.last_seen) : 'never'}</td>
             <td class="actions">
               <details><summary class="btn small">Manage</summary>
@@ -440,103 +435,27 @@ app.post('/admin/link/:hash/cancel', requireAdmin, (req, res) => {
   res.redirect('/admin');
 });
 
-// ---------- uploads ----------
-const INLINE = {
-  photo: /^image\/(jpeg|png|gif|webp|avif|bmp)$/,
-  video: /^video\/(mp4|webm|ogg|quicktime)$/,
-  audio: /^audio\/(mpeg|mp3|mp4|x-m4a|m4a|aac|ogg|wav|x-wav|wave|webm|flac)$/,
-};
-function kindOf(mime) {
-  for (const [k, re] of Object.entries(INLINE)) if (re.test(mime)) return k;
-  return 'file';
-}
+// ---------- files, folders and private files (files.js) ----------
+const F = mountFiles(app, ctx);
+const { withUpload, saveFiles, attachmentsHtml, uploadInput, fileTile, systemFolder } = F;
 
-const upload = multer({
-  storage: multer.diskStorage({
-    destination: UPLOAD_DIR,
-    filename: (req, file, cb) => cb(null, crypto.randomBytes(16).toString('hex')),
-  }),
-  limits: { fileSize: MAX_UPLOAD_MB * 1024 * 1024, files: 30 },
-});
-
-function withUpload(field) {
-  const mw = upload.array(field, 30);
-  return (req, res, next) => mw(req, res, (err) => {
-    const cleanup = () => (req.files || []).forEach((f) => fs.rm(f.path, { force: true }, () => {}));
-    if (err) {
-      cleanup();
-      const msg = err.code === 'LIMIT_FILE_SIZE' ? `A file is bigger than the ${MAX_UPLOAD_MB} MB limit.` : 'The upload did not work. Please try again.';
-      return res.status(400).send(msg);
-    }
-    if (!csrfOk(req)) { cleanup(); return res.status(403).send('This form expired. Refresh the page and try again.'); }
-    next();
-  });
-}
-
-function saveFiles(req, postId = null, caption = '') {
-  const ins = q('INSERT INTO files (stored_name, original_name, mime, kind, size, caption, user_id, post_id, created_at) VALUES (?,?,?,?,?,?,?,?,?)');
-  for (const f of req.files || []) {
-    // Browsers send file names as latin1; turn them back into proper text.
-    const original = Buffer.from(f.originalname, 'latin1').toString('utf8').slice(0, 200) || 'file';
-    ins.run(f.filename, original, f.mimetype || 'application/octet-stream', kindOf(f.mimetype || ''), f.size, caption, req.user.id, postId, now());
-  }
-}
-
-const fileUrl = (f, download = false) => `/f/${f.id}/${encodeURIComponent(f.original_name)}${download ? '?dl=1' : ''}`;
-
-function fileTile(f) {
-  let inner;
-  if (f.kind === 'photo') inner = `<img src="${fileUrl(f)}" alt="${esc(f.caption || f.original_name)}" loading="lazy">`;
-  else if (f.kind === 'video') inner = `<video src="${fileUrl(f)}#t=0.5" preload="metadata" muted playsinline></video><span class="badge">▶ Video</span>`;
-  else if (f.kind === 'audio') inner = `<div class="icon">🎵</div><div class="fname">${esc(f.original_name)}</div>`;
-  else inner = `<div class="icon">📄</div><div class="fname">${esc(f.original_name)}</div>`;
-  return `<a class="tile tile-${f.kind}" href="/media/${f.id}">${inner}</a>`;
-}
-
-function attachmentsHtml(files) {
-  if (!files.length) return '';
-  return `<div class="attach">${files.map((f) => {
-    if (f.kind === 'photo') return `<a href="/media/${f.id}"><img src="${fileUrl(f)}" alt="${esc(f.original_name)}" loading="lazy"></a>`;
-    if (f.kind === 'video') return `<video src="${fileUrl(f)}" controls preload="metadata" playsinline></video>`;
-    if (f.kind === 'audio') return `<div class="audio-row"><span>🎵 ${esc(f.original_name)}</span><audio src="${fileUrl(f)}" controls preload="none"></audio></div>`;
-    return `<a class="file-chip" href="${fileUrl(f, true)}">📄 ${esc(f.original_name)} <span class="muted">${bytes(f.size)}</span></a>`;
-  }).join('')}</div>`;
-}
-
-function uploadInput(label = 'Add photos, videos or files') {
-  return `<label class="file-pick">📎 ${label}<input type="file" name="files" multiple></label>
-  <div class="picked muted"></div>
-  <progress class="up-progress" max="100" value="0" hidden></progress>`;
-}
-
-// Serve an uploaded file. Only photos, video, audio and PDF ever display in the browser; anything else downloads.
-app.get('/f/:id/:name?', (req, res) => {
-  const f = q('SELECT * FROM files WHERE id = ?').get(Number(req.params.id));
-  if (!f) return res.status(404).send('Not found');
-  const inline = f.kind !== 'file' || f.mime === 'application/pdf';
-  const forceDl = req.query.dl === '1' || !inline;
-  res.setHeader('Cache-Control', 'private, max-age=86400');
-  res.setHeader('Content-Disposition', `${forceDl ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(f.original_name)}`);
-  res.sendFile(path.join(UPLOAD_DIR, f.stored_name), {
-    headers: { 'Content-Type': inline ? f.mime : 'application/octet-stream' },
-  }, (err) => { if (err && !res.headersSent) res.status(404).send('File missing'); });
-});
+// ---------- your account, profiles and the family page (profile.js) ----------
+mountProfile(app, ctx, F);
 
 // ---------- home ----------
-const onlineNames = () => q('SELECT display_name FROM users WHERE last_seen > ? AND disabled = 0 ORDER BY display_name').all(now() - ONLINE_WINDOW_MS).map((r) => r.display_name);
-
 app.get('/', (req, res) => {
   const threads = q(`SELECT t.*, u.display_name AS author, (SELECT COUNT(*) FROM posts p WHERE p.thread_id = t.id) - 1 AS replies
                      FROM threads t JOIN users u ON u.id = t.user_id ORDER BY last_activity DESC LIMIT 5`).all();
-  const photos = q("SELECT * FROM files WHERE kind IN ('photo','video') ORDER BY id DESC LIMIT 8").all();
-  const chat = q('SELECT c.*, u.display_name AS author FROM chat c JOIN users u ON u.id = c.user_id ORDER BY c.id DESC LIMIT 4').all().reverse();
+  const photos = q("SELECT * FROM files WHERE kind IN ('photo','video') AND is_private = 0 ORDER BY id DESC LIMIT 8").all();
+  const chat = q('SELECT c.*, u.display_name AS author FROM chat c JOIN users u ON u.id = c.user_id WHERE c.deleted = 0 ORDER BY c.id DESC LIMIT 4').all().reverse();
+  const mentions = q('SELECT COUNT(*) AS n FROM chat_mentions m JOIN chat c ON c.id = m.chat_id WHERE m.user_id = ? AND m.chat_id > ? AND c.deleted = 0').get(req.user.id, q('SELECT mention_read FROM users WHERE id = ?').get(req.user.id).mention_read).n;
   const online = onlineNames().filter((n) => n !== req.user.display_name);
   const first = req.user.display_name.split(' ')[0];
   res.send(page(req, {
     title: 'Home', active: 'home', body: `
     <section class="hello">
       <h1>Yo, ${esc(first)} <span class="wave">⚡</span></h1>
-      <p class="muted">${online.length ? `<span class="live">●</span> Here right now: ${online.map(esc).join(', ')}` : 'Nobody else is on right now.'}</p>
+      <p class="muted">${online.length ? `<span class="live">●</span> Here right now: ${online.map(nameTag).join(', ')}` : 'Nobody else is on right now.'}</p>
     </section>
     <div class="grid-home">
       <section class="card">
@@ -547,13 +466,13 @@ app.get('/', (req, res) => {
           : '<p class="muted">No threads yet. Start the first one.</p>'}
       </section>
       <section class="card">
-        <div class="card-head"><h2>Chat</h2><a href="/chat" class="btn small">Open chat</a></div>
-        ${chat.length ? `<ul class="list chat-mini">${chat.map((m) => `<li>${avatar(m.author, 'sm')}<span><b>${esc(m.author)}</b> ${esc(m.body.slice(0, 140))}</span></li>`).join('')}</ul>`
+        <div class="card-head"><h2>Chat</h2><a href="/chat" class="btn small">Open chat${mentions ? ` <span class="count-badge">${mentions}</span>` : ''}</a></div>
+        ${chat.length ? `<ul class="list chat-mini">${chat.map((m) => `<li>${avatar(m.author, 'sm')}<span>${chatSnippet(m)}</span></li>`).join('')}</ul>`
           : '<p class="muted">Nobody has said anything yet.</p>'}
       </section>
       <section class="card wide">
         <div class="card-head"><h2>Latest photos &amp; videos</h2><a href="/media" class="btn small">Upload</a></div>
-        ${photos.length ? `<div class="tiles">${photos.map(fileTile).join('')}</div>` : '<p class="muted">No photos yet.</p>'}
+        ${photos.length ? `<div class="tiles">${photos.map((f) => fileTile(f)).join('')}</div>` : '<p class="muted">No photos yet.</p>'}
       </section>
       ${DISCORD_ID ? `<section class="card wide">
         <div class="card-head"><h2>Discord</h2><a href="https://discord.com/channels/${DISCORD_ID}" target="_blank" rel="noopener noreferrer" class="btn small">Open Discord</a></div>
@@ -582,7 +501,7 @@ app.get('/forum', (req, res) => {
       <li class="card thread-row">
         ${avatar(t.author)}
         <div class="grow"><a class="thread-title" href="/forum/${t.id}">${esc(t.title)}</a>
-        <div class="muted">Started by ${esc(t.author)} · ${when(t.created_at)}</div></div>
+        <div class="muted">Started by ${nameTag(t.author)} · ${when(t.created_at)}</div></div>
         <div class="thread-meta"><b>${t.replies}</b> repl${t.replies === 1 ? 'y' : 'ies'}<div class="muted">${t.replies ? `${esc(t.last_author)}, ` : ''}${when(t.last_activity)}</div></div>
       </li>`).join('')}</ul>` : '<p class="muted center">No threads yet. Start the first one!</p>'}`,
   }));
@@ -595,7 +514,7 @@ app.post('/forum', withUpload('files'), (req, res) => {
   const t = now();
   const threadId = Number(q('INSERT INTO threads (title, user_id, created_at, last_activity) VALUES (?,?,?,?)').run(title, req.user.id, t, t).lastInsertRowid);
   const postId = Number(q('INSERT INTO posts (thread_id, user_id, body, created_at) VALUES (?,?,?,?)').run(threadId, req.user.id, body, t).lastInsertRowid);
-  saveFiles(req, postId);
+  saveFiles(req, { postId, folderId: systemFolder('forum'), via: 'forum' });
   res.redirect(`/forum/${threadId}`);
 });
 
@@ -611,7 +530,7 @@ app.get('/forum/:id', (req, res) => {
     <h1>${esc(t.title)}</h1>
     <div class="posts">${posts.map((p, i) => `
       <article class="card post" id="p${p.id}">
-        <header>${avatar(p.author)}<div><b>${esc(p.author)}</b><div class="muted">${when(p.created_at)}</div></div>
+        <header>${avatar(p.author)}<div><b>${nameTag(p.author)}</b><div class="muted">${fullTime(p.created_at)}</div></div>
         ${canDelete(req, p.user_id) ? `<form method="post" action="/forum/post/${p.id}/delete" class="push" data-confirm="${i === 0 ? 'Delete this whole thread and all replies?' : 'Delete this reply?'}">${csrfField(req)}<button class="link danger">Delete</button></form>` : ''}
         </header>
         <div class="body">${richText(p.body)}</div>
@@ -630,13 +549,13 @@ app.post('/forum/:id/reply', withUpload('files'), (req, res) => {
   const t = q('SELECT id FROM threads WHERE id = ?').get(Number(req.params.id));
   const body = String(req.body.body || '').trim().slice(0, 20000);
   if (!t || (!body && !(req.files || []).length)) {
-    (req.files || []).forEach((f) => fs.rm(f.path, { force: true }, () => {}));
+    (req.files || []).forEach((f) => fs.rmSync(f.path, { force: true }));
     return res.redirect(t ? `/forum/${t.id}` : '/forum');
   }
   const ts = now();
   const postId = Number(q('INSERT INTO posts (thread_id, user_id, body, created_at) VALUES (?,?,?,?)').run(t.id, req.user.id, body, ts).lastInsertRowid);
   q('UPDATE threads SET last_activity = ? WHERE id = ?').run(ts, t.id);
-  saveFiles(req, postId);
+  saveFiles(req, { postId, folderId: systemFolder('forum'), via: 'forum' });
   res.redirect(`/forum/${t.id}#p${postId}`);
 });
 
@@ -653,113 +572,8 @@ app.post('/forum/post/:id/delete', (req, res) => {
   res.redirect(`/forum/${p.thread_id}`);
 });
 
-// ---------- photos & files ----------
-const KINDS = [['', 'Everything'], ['photo', 'Photos'], ['video', 'Videos'], ['audio', 'Audio'], ['file', 'Other files']];
-
-app.get('/media', (req, res) => {
-  const kind = KINDS.some(([k]) => k === req.query.kind) ? req.query.kind : '';
-  const files = kind ? q('SELECT * FROM files WHERE kind = ? ORDER BY id DESC').all(kind) : q('SELECT * FROM files ORDER BY id DESC').all();
-  const total = q('SELECT COALESCE(SUM(size),0) AS s FROM files').get().s;
-  res.send(page(req, {
-    title: 'Photos & files', active: 'media', body: `
-    <div class="page-head"><h1>Photos &amp; files</h1><span class="muted">${files.length} item${files.length === 1 ? '' : 's'} · ${bytes(total)} used</span></div>
-    <form class="card stack upload-box" method="post" action="/media/upload" enctype="multipart/form-data" data-upload>
-      ${csrfField(req)}
-      ${uploadInput(`Choose photos, videos, audio or files (up to ${MAX_UPLOAD_MB} MB each)`)}
-      <p class="drop-hint">…or drag and drop files anywhere in this box.</p>
-      <label>Caption (optional)<input name="caption" maxlength="300" placeholder="e.g. Thanksgiving 2026 at Aunt May's"></label>
-      <div><button class="btn primary">Upload</button></div>
-    </form>
-    <nav class="tabs">${KINDS.map(([k, label]) => `<a href="/media${k ? `?kind=${k}` : ''}" class="${k === kind ? 'on' : ''}">${label}</a>`).join('')}</nav>
-    ${files.length ? `<div class="tiles big">${files.map(fileTile).join('')}</div>` : '<p class="muted center">Nothing here yet.</p>'}`,
-  }));
-});
-
-app.post('/media/upload', withUpload('files'), (req, res) => {
-  if (!(req.files || []).length) return res.redirect('/media');
-  saveFiles(req, null, String(req.body.caption || '').trim().slice(0, 300));
-  res.redirect('/media');
-});
-
-app.get('/media/:id', (req, res) => {
-  const f = q('SELECT f.*, u.display_name AS uploader FROM files f JOIN users u ON u.id = f.user_id WHERE f.id = ?').get(Number(req.params.id));
-  if (!f) return res.status(404).send(page(req, { title: 'Not found', body: '<p>That file is gone. <a href="/media">Back</a></p>' }));
-  const prev = q('SELECT id FROM files WHERE id > ? ORDER BY id ASC LIMIT 1').get(f.id);
-  const next = q('SELECT id FROM files WHERE id < ? ORDER BY id DESC LIMIT 1').get(f.id);
-  const post = f.post_id ? q('SELECT thread_id FROM posts WHERE id = ?').get(f.post_id) : null;
-  let viewer;
-  if (f.kind === 'photo') viewer = `<img src="${fileUrl(f)}" alt="${esc(f.caption || f.original_name)}">`;
-  else if (f.kind === 'video') viewer = `<video src="${fileUrl(f)}" controls playsinline preload="metadata"></video>`;
-  else if (f.kind === 'audio') viewer = `<div class="icon big">🎵</div><audio src="${fileUrl(f)}" controls></audio>`;
-  else viewer = `<div class="icon big">📄</div><p>${esc(f.original_name)}</p>`;
-  res.send(page(req, {
-    title: f.caption || f.original_name, active: 'media', body: `
-    <div class="viewer-nav">
-      <a href="/media" class="muted">← All photos &amp; files</a>
-      <span>${prev ? `<a href="/media/${prev.id}" class="btn small">‹ Newer</a>` : ''} ${next ? `<a href="/media/${next.id}" class="btn small">Older ›</a>` : ''}</span>
-    </div>
-    <figure class="viewer card">${viewer}
-      <figcaption>
-        ${f.caption ? `<p class="caption">${esc(f.caption)}</p>` : ''}
-        <p class="muted">${avatar(f.uploader, 'sm')} ${esc(f.uploader)} · ${when(f.created_at)} · ${esc(f.original_name)} · ${bytes(f.size)}
-        ${post ? ` · <a href="/forum/${post.thread_id}">from a forum post</a>` : ''}</p>
-        <p class="row"><a class="btn" href="${fileUrl(f, true)}">Download</a>
-        ${canDelete(req, f.user_id) ? `<form method="post" action="/media/${f.id}/delete" data-confirm="Delete this for everyone?">${csrfField(req)}<button class="btn danger">Delete</button></form>` : ''}</p>
-      </figcaption>
-    </figure>`,
-  }));
-});
-
-app.post('/media/:id/delete', (req, res) => {
-  const f = q('SELECT * FROM files WHERE id = ?').get(Number(req.params.id));
-  if (!f || !canDelete(req, f.user_id)) return res.status(403).send('You can only delete things you uploaded.');
-  q('DELETE FROM files WHERE id = ?').run(f.id);
-  fs.rm(path.join(UPLOAD_DIR, f.stored_name), { force: true }, () => {});
-  res.redirect('/media');
-});
-
-// ---------- live chat ----------
-app.get('/chat', (req, res) => {
-  res.send(page(req, {
-    title: 'Chat', active: 'chat', body: `
-    <div class="chat-shell card">
-      <div class="chat-head"><h1>Family chat</h1><span id="online" class="muted"></span></div>
-      <div id="messages" class="messages" aria-live="polite" data-admin="${req.user.is_admin ? 1 : 0}"><p class="muted center">Loading…</p></div>
-      <form id="chat-form" class="chat-form" autocomplete="off">
-        <textarea id="chat-input" rows="1" maxlength="4000" placeholder="Write a message…" title="Enter sends, Shift+Enter adds a new line" required></textarea>
-        <button class="btn primary">Send</button>
-      </form>
-    </div>
-    <script src="/static/js/chat.js" defer></script>`,
-  }));
-});
-
-app.get('/api/chat', (req, res) => {
-  const after = Number(req.query.after || 0);
-  const sel = 'SELECT c.id, c.user_id, u.display_name AS author, c.body, c.created_at FROM chat c JOIN users u ON u.id = c.user_id';
-  const rows = after
-    ? q(`${sel} WHERE c.id > ? ORDER BY c.id LIMIT 500`).all(after)
-    : q(`${sel} ORDER BY c.id DESC LIMIT 200`).all().reverse();
-  res.json({ messages: rows, online: onlineNames() });
-});
-
-app.post('/api/chat', (req, res) => {
-  const body = String(req.body.body || '').trim().slice(0, 4000);
-  if (!body) return res.status(400).json({ error: 'empty' });
-  const id = Number(q('INSERT INTO chat (user_id, body, created_at) VALUES (?,?,?)').run(req.user.id, body, now()).lastInsertRowid);
-  res.json({ id });
-});
-
-app.post('/api/chat/:id/delete', (req, res) => {
-  const m = q('SELECT user_id FROM chat WHERE id = ?').get(Number(req.params.id));
-  if (!m || !canDelete(req, m.user_id)) return res.status(403).json({ error: 'not yours' });
-  q('DELETE FROM chat WHERE id = ?').run(Number(req.params.id));
-  res.json({ ok: true });
-});
-
-app.get('/api/status', (req, res) => {
-  res.json({ latestChat: q('SELECT COALESCE(MAX(id),0) AS id FROM chat').get().id });
-});
+// ---------- live chat (chatapi.js) ----------
+mountChat(app, ctx, F);
 
 app.use((req, res) => res.status(404).send(page(req, { title: 'Not found', body: '<p>Nothing here. <a href="/">Go home</a></p>' })));
 

@@ -1,4 +1,5 @@
-// Small page helpers: show/hide forms, confirm deletes, upload progress, unread chat dot.
+// Small page helpers: show/hide forms, confirm deletes, local times, private-file fields, upload progress,
+// and the unread chat dot / mention badge.
 const CSRF = document.querySelector('meta[name=csrf]')?.content || '';
 window.CSRF = CSRF;
 window.ME = document.querySelector('meta[name=me]')?.content || '';
@@ -14,6 +15,31 @@ document.querySelectorAll('[data-toggle]').forEach((btn) => {
 document.querySelectorAll('form[data-confirm]').forEach((f) => {
   f.addEventListener('submit', (e) => { if (!confirm(f.dataset.confirm)) e.preventDefault(); });
 });
+
+document.querySelectorAll('select[data-autosubmit]').forEach((s) => s.addEventListener('change', () => s.form.submit()));
+
+// Times come from the server in UTC. Show them in the viewer's own time zone.
+const TIME_FORMATS = {
+  full: { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' },
+  short: { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' },
+  date: { year: 'numeric', month: 'long', day: 'numeric' },
+};
+document.querySelectorAll('time.ts[data-ts]').forEach((t) => {
+  const ms = Number(t.dataset.ts);
+  if (!ms) return;
+  const d = new Date(ms);
+  t.textContent = d.toLocaleString(undefined, TIME_FORMATS[t.dataset.fmt] || TIME_FORMATS.full);
+  t.title = d.toLocaleString(undefined, { dateStyle: 'full', timeStyle: 'long' });
+});
+
+// "Private: needs a password" box on the upload form
+const privateBox = document.getElementById('private-toggle');
+const privateFields = document.getElementById('private-fields');
+if (privateBox && privateFields) {
+  const sync = () => { privateFields.hidden = !privateBox.checked; privateFields.querySelectorAll('input').forEach((i) => { i.required = privateBox.checked; }); };
+  privateBox.addEventListener('change', sync);
+  sync();
+}
 
 function size(n) {
   return n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
@@ -36,6 +62,12 @@ document.querySelectorAll('form[data-upload]').forEach((form) => {
   });
   form.addEventListener('submit', (e) => {
     if (!input || !input.files.length) return; // plain post, no files
+    // Catch password mistakes here, before a big file is sent
+    if (privateBox?.checked) {
+      const [a, b] = privateFields.querySelectorAll('input');
+      if (a.value.length < 8) { e.preventDefault(); alert('A private file needs a password of at least 8 characters.'); return; }
+      if (a.value !== b.value) { e.preventDefault(); alert('The two passwords do not match.'); return; }
+    }
     e.preventDefault();
     const btn = form.querySelector('button.primary');
     btn.disabled = true;
@@ -58,19 +90,22 @@ document.querySelectorAll('form[data-upload]').forEach((form) => {
   });
 });
 
-// Red dot on "Chat" when there are messages you have not seen.
+// Red dot on "Chat" when there are messages you have not seen, and a count for messages that mention you.
 const dot = document.getElementById('chat-dot');
+const badge = document.getElementById('mention-badge');
 async function checkChat() {
   if (!dot || location.pathname === '/chat') return;
   try {
     const r = await fetch('/api/status');
     if (!r.ok) return;
-    const { latestChat } = await r.json();
-    dot.hidden = !(latestChat > Number(localStorage.getItem('chatSeen') || 0));
+    const { latestChat, mentions } = await r.json();
+    if (badge) { badge.hidden = !mentions; badge.textContent = mentions > 9 ? '9+' : String(mentions); }
+    dot.hidden = mentions > 0 || !(latestChat > Number(localStorage.getItem('chatSeen') || 0));
   } catch {}
 }
 checkChat();
-setInterval(checkChat, 20000);
+setInterval(checkChat, 15000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkChat(); });
 
 // Copy buttons on the Members page.
 document.querySelectorAll('[data-copy]').forEach((btn) => {

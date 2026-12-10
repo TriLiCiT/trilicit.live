@@ -14,7 +14,7 @@ export function esc(s) {
 export function richText(s) {
   return esc(s)
     .replace(/https?:\/\/[^\s<]+[^\s<.,;:!?)\]'"]/g, (url) =>
-      `<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`)
+      `<a href="${url}" target="_blank" rel="noopener noreferrer nofollow">${url}</a>`)
     .replace(/\r?\n/g, '<br>');
 }
 
@@ -48,8 +48,34 @@ export function hue(name) {
   return h;
 }
 
+// Profile photos and name colors live in the database. views.js only needs a way to look a member up by
+// display name, so server.js hands it one (see setDirectory). Until then everyone gets initials.
+let directory = () => null;
+export function setDirectory(fn) { directory = fn; }
+const lookup = (name) => directory()?.get(String(name).toLowerCase()) || null;
+const COLOR_OK = /^#[0-9a-f]{6}$/i;
+
+// size: '', 'sm', 'lg' or 'xl'
 export function avatar(name, size = '') {
+  const u = lookup(name);
+  if (u && u.avatar_file) {
+    return `<span class="avatar has-img ${size}" title="${esc(name)}"><img src="/avatar/${u.id}?v=${u.avatar_ver}" alt="" loading="lazy"></span>`;
+  }
   return `<span class="avatar ${size}" style="--h:${hue(name)}" title="${esc(name)}">${initials(name)}</span>`;
+}
+
+// A member's name in the color they picked.
+export function nameTag(name) {
+  const u = lookup(name);
+  return u && COLOR_OK.test(u.name_color || '') ? `<span class="uname" style="color:${u.name_color}">${esc(name)}</span>` : esc(name);
+}
+
+// An exact date and time. The server only knows UTC, so the page script (app.js) swaps in the viewer's
+// own time zone. fmt: 'full' (Wed, Dec 9, 2026, 10:15 PM) or 'short' (Dec 9, 10:15 PM).
+export function fullTime(ms, fmt = 'full') {
+  const d = new Date(Number(ms));
+  const fallback = `${d.toISOString().replace('T', ' ').slice(0, 16)} UTC`;
+  return `<time class="ts" data-ts="${Number(ms)}" data-fmt="${fmt}" datetime="${d.toISOString()}">${fallback}</time>`;
 }
 
 export function brand() {
@@ -64,7 +90,8 @@ export function layout({ title, user, active = '', body, csrf = '' }) {
       <a href="/" class="${active === 'home' ? 'on' : ''}">Home</a>
       <a href="/forum" class="${active === 'forum' ? 'on' : ''}">Forum</a>
       <a href="/media" class="${active === 'media' ? 'on' : ''}">Photos &amp; files</a>
-      <a href="/chat" class="${active === 'chat' ? 'on' : ''}">Chat <span id="chat-dot" class="dot" hidden></span></a>
+      <a href="/chat" class="${active === 'chat' ? 'on' : ''}">Chat <span id="chat-dot" class="dot" hidden></span><span id="mention-badge" class="count-badge" title="Messages that mention you" hidden></span></a>
+      <a href="/family" class="${active === 'family' ? 'on' : ''}">Family</a>
       ${user.is_admin ? `<a href="/admin" class="${active === 'admin' ? 'on' : ''}">Members</a>` : ''}
     </nav>
     <div class="me">
