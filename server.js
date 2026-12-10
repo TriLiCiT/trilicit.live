@@ -22,6 +22,7 @@ import { mountSms } from './sms-pages.js';
 import { createBeat, mountBeat } from './beat.js';
 import * as cf from './cryptofiles.js';
 import { landingPage, ROBOTS_TXT, LLMS_TXT, SITEMAP_XML } from './public-pages.js';
+import { mountLearn } from './learn.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
@@ -154,6 +155,8 @@ app.use((req, res, next) => {
 });
 
 app.use('/static', express.static(path.join(here, 'public'), { maxAge: '1h' }));
+// Public command-line guides synced from GitHub (learn.js). Mounted before the body parsers and the sign-in gate.
+mountLearn(app, { dataDir: DATA_DIR });
 app.use(express.urlencoded({ extended: false, limit: '200kb' }));
 app.use(express.json({ limit: '50kb' }));
 // Crawlers may read only the public front page, llms.txt and the sitemap (see public-pages.js).

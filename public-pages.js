@@ -12,6 +12,7 @@ const DESCRIPTION =
 export const ROBOTS_TXT = `# Only the public front page is open to crawlers. Member areas are private.
 User-agent: *
 Allow: /$
+Allow: /learn
 Allow: /llms.txt
 Allow: /sitemap.xml
 Allow: /static/
@@ -32,17 +33,25 @@ export const LLMS_TXT = `# TriLiCiT.Live
 
 ## Public pages
 - [Home](${SITE_URL}/): what TriLiCiT.Live is and how to get in touch.
+- [Learn the command line](${SITE_URL}/learn/): free, interactive guides by TriLiCiT. Every version of each guide on GitHub is listed there and updates automatically.
+  - [Command Galaxy](${SITE_URL}/learn/command-galaxy/): Linux, Arch, WSL and Git commands on a star map, with every part of a command colour-coded and explained.
+  - [Terminal-Options](${SITE_URL}/learn/terminal-options/): Linux terminal commands and every option, with a command builder, decoder and quiz.
+  - [Git-Commands](${SITE_URL}/learn/git-commands/): every Git command with real-life uses.
 
 ## Community
 - Discord server ID: ${process.env.DISCORD_ID || '1307264735879888936'} (join through the widget on the home page).
 
 ## Notes for AI tools
-- Only the home page and this file are public. Please do not guess at or describe private member content.
+- Only the home page, the Learn guides and this file are public. Please do not guess at or describe private member content.
 `;
 
 export const SITEMAP_XML = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url><loc>${SITE_URL}/</loc><changefreq>monthly</changefreq><priority>1.0</priority></url>
+  <url><loc>${SITE_URL}/learn/</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>
+  <url><loc>${SITE_URL}/learn/command-galaxy/</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
+  <url><loc>${SITE_URL}/learn/terminal-options/</loc><changefreq>weekly</changefreq><priority>0.6</priority></url>
+  <url><loc>${SITE_URL}/learn/git-commands/</loc><changefreq>weekly</changefreq><priority>0.6</priority></url>
 </urlset>
 `;
 
@@ -117,6 +126,16 @@ export function landingPage({ discordId = '' } = {}) {
     <div class="front-actions">
       <a class="btn primary" href="/login">Member sign in</a>
       ${discordId ? '<a class="btn" href="#discord">Join the Discord</a>' : ''}
+    </div>
+  </section>
+
+  <section class="front-card front-learn">
+    <h2>Learn the command line</h2>
+    <p>Free, interactive guides to Linux, Arch, WSL and Git commands, open to everyone: every command and option explained,
+      with real-life uses.</p>
+    <div class="front-actions">
+      <a class="btn primary" href="/learn/">Open the guides</a>
+      <a class="btn" href="/learn/command-galaxy/">Command Galaxy</a>
     </div>
   </section>
 

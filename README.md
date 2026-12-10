@@ -39,9 +39,11 @@ the code, not in this repository, and the site never shows them to anyone.
 | `CHAT_FLOOD_MAX` | Optional. Most messages one person can send in 10 seconds. Default 20. |
 | `VAPID_SUBJECT` | Optional. An `https:` or `mailto:` address that tells the phone push services who runs the site. Default `https://trilicit.live`. |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | Optional, normally leave unset. The site makes its own alert keys the first time it starts and keeps them in the data folder. If you do set them they must be a matching pair, otherwise they are ignored. |
+| `GITHUB_TOKEN` | Optional, for **Learn** (below). Only needed if a guide's repository is private: a read-only GitHub token, and the site then reads the guides through the GitHub API. Public guides work without it. Treat it like a password. |
+| `GITHUB_WEBHOOK_SECRET` | Optional, for **Learn**. Turns on `/learn/hook`, so a push to a guide's repository appears right away instead of within a few minutes. |
 | `PORT` | Set by the host. |
 
-Only for automatic tests: `POLL_TICK_MS`, `DISCORD_PACE_MS`, `PUSH_ALLOW_HOSTS`, `TICK_MS`, `TICK_START_MS`, `BEAT_MIN_MS`, `SMS_PACE_MS`, `SMS_RETRY_SCALE`, `SMS_PROBLEM_MS`, `SMS_CHECK_FIRST_MS`, `SMS_CHECK_EVERY_MS`, `TWILIO_API_BASE`.
+Only for automatic tests: `POLL_TICK_MS`, `DISCORD_PACE_MS`, `PUSH_ALLOW_HOSTS`, `TICK_MS`, `TICK_START_MS`, `BEAT_MIN_MS`, `SMS_PACE_MS`, `SMS_RETRY_SCALE`, `SMS_PROBLEM_MS`, `SMS_CHECK_FIRST_MS`, `SMS_CHECK_EVERY_MS`, `TWILIO_API_BASE`, `LEARN_GITHUB_API`, `LEARN_GITHUB_WEB`, `LEARN_GITHUB_CODELOAD`.
 
 ## Deploying on Hostinger (Node.js web app)
 
@@ -169,6 +171,32 @@ folder is ever lost, members have to turn alerts on again on each device.
 - **Privacy**: every page and file needs a sign-in; passwords are stored hashed (scrypt); search engines are told
   not to index; 10 wrong passwords from one address or for one username locks it for 15 minutes.
   Name fonts are served from this site, so no outside font service is contacted.
+
+## Learn: public command-line guides from GitHub
+
+`/learn` is public (no sign-in) and lists TriLiCiT's guides. Each guide is a GitHub repository, and **every branch is a
+version**: push to a branch, or create a new one, and it appears on `/learn` by itself, newest first.
+
+- The repositories are listed at the top of `learn.js` (`LEARN_PROJECTS`). Today: `TriLiCiT/Terminal-Options` and
+  `TriLiCiT/Git-Commands`. Add a line there to add a guide.
+- Addresses: `/learn/<guide>/` opens the repository's main branch, `/learn/<guide>/<branch>/` a specific version, and
+  `/learn/command-galaxy/` is a shortcut to Command Galaxy (Terminal-Options' `command-galaxy` branch, or its main
+  branch if there is no such branch).
+- The site checks GitHub every 3 minutes at most and downloads a branch only when its newest commit changes. Files are
+  kept in `DATA_DIR/learn`, so redeploys and restarts don't download anything again. Old versions are cleaned up
+  automatically.
+- No token is needed for public repositories. The site reads them the way `git ls-remote` and GitHub's download button
+  do, so it doesn't use GitHub's API limit (60 requests an hour, often already used up on shared hosting). With
+  `GITHUB_TOKEN` set, it uses the API instead, which private repositories need.
+- For instant updates, add a webhook on each guide's repository: GitHub > Settings > Webhooks > Add webhook,
+  payload URL `https://trilicit.live/learn/hook`, content type `application/json`, the secret you set as
+  `GITHUB_WEBHOOK_SECRET`, "Just the push event". Pushes then show up within seconds.
+- Safety: the guides run sealed off from the members area. They are served with a CSP `sandbox`, so the browser treats
+  each guide as a separate, anonymous site: it can't read the sign-in cookie or call member pages, even if a branch
+  contained a mistake or bad code. The trade-off is that progress a guide saves in the browser (learned commands,
+  quiz scores) isn't kept between visits on trilicit.live.
+- Each version opens its top-level `index.html`, or the shallowest HTML file if there is none. Guides should load
+  their files with relative paths, and fonts only from this site, cdn.jsdelivr.net or Google Fonts.
 
 ## Notes
 

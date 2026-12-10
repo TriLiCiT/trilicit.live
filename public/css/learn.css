@@ -1,0 +1,66 @@
+/* Learn: the public guide list at /learn (learn.js). Uses the site's colours from style.css. */
+
+.learn-top {
+  display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+  max-width: 980px; margin: 0 auto; padding: 1rem 1.2rem;
+}
+.learn-home { display: inline-flex; align-items: center; gap: .6rem; color: var(--ink); font-family: var(--mono); font-weight: 700; font-size: 1.05rem; }
+.learn-home:hover { text-decoration: none; color: var(--cyan); }
+.learn-home img { border-radius: 50%; box-shadow: var(--glow); }
+.learn-home b { color: var(--pink); }
+
+.learn-main { max-width: 980px; margin: 0 auto; padding: .5rem 1.2rem 2rem; }
+
+.learn-hero { padding: 1.6rem 0 1.4rem; }
+.learn-hero h1 {
+  font-size: clamp(2rem, 5vw, 3rem); line-height: 1.05; margin: 0 0 .7rem;
+  background: var(--grad); -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+.learn-hero p { max-width: 62ch; margin: 0 0 .6rem; color: var(--ink); font-size: 1.05rem; }
+.learn-hero .learn-hero-note { color: var(--muted); font-size: .95rem; }
+
+.learn-project {
+  margin-top: 1.4rem; padding: 1.4rem 1.5rem; border-radius: var(--radius);
+  background: rgba(11, 23, 17, .82); border: 1px solid var(--line); box-shadow: var(--shadow); backdrop-filter: blur(6px);
+}
+.learn-p-head { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
+.learn-p-head h2 { font-size: 1.25rem; color: var(--lime); text-transform: none; letter-spacing: -.01em; }
+.learn-gh { font-family: var(--mono); font-size: .85rem; }
+.learn-p-blurb { margin: .4rem 0 1rem; color: var(--muted); }
+
+.learn-versions { list-style: none; margin: 0; padding: 0; display: grid; gap: .7rem; }
+.learn-version {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .4rem 1rem;
+  padding: .9rem 1rem; border-radius: 12px; border: 1px solid var(--line); background: rgba(4, 10, 7, .55);
+  transition: border-color .2s, box-shadow .2s, transform .2s;
+}
+.learn-version:hover { border-color: var(--cyan); box-shadow: var(--glow); transform: translateY(-1px); }
+.learn-v-main { min-width: 0; }
+.learn-version h3 { margin: 0 0 .3rem; font-size: 1.1rem; font-family: var(--mono); overflow-wrap: anywhere; }
+.learn-version h3 a { color: var(--ink); }
+.learn-version h3 a:hover { color: var(--cyan); text-decoration: none; }
+.learn-v-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin: 0; }
+.learn-branch {
+  font-family: var(--mono); font-size: .8rem; padding: .1em .55em; border-radius: 6px;
+  color: var(--cyan); background: var(--accent-soft); border: 1px solid rgba(47, 210, 122, .3);
+}
+.learn-badge { font-family: var(--mono); font-size: .72rem; font-weight: 700; padding: .15em .6em; border-radius: 999px; }
+.learn-badge.main { color: #04120a; background: var(--cyan); }
+.learn-badge.new { color: #1a0d00; background: var(--grad-btn); }
+.learn-note { font-size: .8rem; color: var(--muted); }
+.learn-v-commit { margin: .4rem 0 0; color: var(--muted); font-size: .9rem; overflow-wrap: anywhere; }
+.learn-v-commit span { display: inline-block; margin-left: .5em; font-family: var(--mono); font-size: .78rem; opacity: .8; }
+.learn-empty { margin: 0; color: var(--muted); }
+
+.learn-msg { text-align: center; padding-top: 18vh; }
+.learn-msg p { color: var(--muted); }
+
+@media (max-width: 560px) {
+  .learn-version { grid-template-columns: 1fr; }
+  .learn-version .btn { justify-self: start; }
+  .learn-project { padding: 1.1rem 1rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .learn-version { transition: none; }
+  .learn-version:hover { transform: none; }
+}
