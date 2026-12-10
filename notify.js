@@ -8,6 +8,7 @@ export const CATEGORIES = [
   { id: 'reply', icon: '↩️', label: 'Replies', help: 'Someone replies to your chat message, writes in a chat thread you are in, or replies in a forum thread you started or posted in.', def: true },
   { id: 'poll', icon: '📊', label: 'Polls', help: 'A new poll, and the result when a poll you made or voted in closes.', def: true },
   { id: 'forum', icon: '🗂️', label: 'New forum threads', help: 'Someone starts a new thread.', def: true },
+  { id: 'texts', icon: '📱', label: 'Problems with texts', help: 'A text you sent did not reach someone, or something is wrong with your phone number.', def: true },
   { id: 'files', icon: '🖼️', label: 'New photos, videos and files', help: 'Someone adds something in Photo/Vid & Files. Busy days are merged into one alert.', def: false },
   { id: 'chat', icon: '💬', label: 'Every chat message', help: 'An alert for all new chat messages (merged into one). Can be a lot.', def: false },
 ];

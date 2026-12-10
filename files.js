@@ -580,6 +580,8 @@ export function mountFiles(app, ctx) {
     folder_delete: 'Deleted a folder', private_unlock: 'Opened a private file', private_unlock_failed: 'Wrong password on a private file',
     private_password_change: 'Changed a private file password', profile_photo: 'Changed profile photo',
     board_add: 'Added a forum board', board_edit: 'Changed a forum board', board_delete: 'Deleted a forum board', board_access: 'Changed who can add boards',
+    sms_number_on: 'Turned on texts', sms_number_off: 'Removed phone number', sms_schedule_add: 'Scheduled a text', sms_schedule_edit: 'Changed a scheduled text', sms_schedule_pause: 'Paused a scheduled text',
+    sms_schedule_resume: 'Resumed a scheduled text', sms_schedule_delete: 'Deleted a scheduled text', sms_send_now: 'Sent a text now', sms_settings: 'Changed texting settings', sms_block: 'Changed who can schedule texts',
   };
   const parse = (s) => { try { return JSON.parse(s) || {}; } catch { return {}; } };
   function describe(r) {
@@ -599,6 +601,10 @@ export function mountFiles(app, ctx) {
       case 'board_edit': return d.from && d.from !== d.name ? `<i>${esc(d.from)}</i> → <b>${esc(d.name)}</b>` : `<b>${esc(d.name)}</b>`;
       case 'board_delete': return `<b>${esc(d.name)}</b>${d.moved ? ` <span class="muted">(${d.moved} thread${d.moved === 1 ? '' : 's'} moved to the main board)</span>` : ''}`;
       case 'board_access': return d.open ? 'Every member can add boards' : 'Only admins can add boards';
+      case 'sms_schedule_add': case 'sms_schedule_edit': return d.repeat ? `<span class="muted">${esc({ once: 'one time', daily: 'every day', weekly: 'every week', monthly: 'every month', yearly: 'every year' }[d.repeat] || d.repeat)}</span>` : '';
+      case 'sms_settings': return `texting ${d.enabled ? 'on' : 'off'}, up to ${Number(d.monthlyCap) || 0} texts a month`;
+      case 'sms_block': return `<b>${esc(q('SELECT display_name FROM users WHERE id = ?').get(r.target_id)?.display_name || 'A member')}</b> ${d.blocked ? 'can no longer schedule texts' : 'can schedule texts again'}`;
+      case 'sms_number_on': case 'sms_number_off': case 'sms_schedule_pause': case 'sms_schedule_resume': case 'sms_schedule_delete': case 'sms_send_now': return '';
       default: return esc(r.detail || '');
     }
   }

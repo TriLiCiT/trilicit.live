@@ -25,3 +25,63 @@ This is a Node.js app, not plain HTML. Hostinger only runs it if trilicit.live i
 
 DATA_DIR holds the database and every upload. Keep it outside public_html/hbuilds so redeploys
 never erase it, and back that folder up now and then.
+
+
+TEXT MESSAGES (optional, works only after you set it up)
+
+Members can add their own mobile number and the family can send or schedule texts (reminders, birthdays,
+announcements, daily or weekly nudges). The texts are sent by Twilio. It costs real money (roughly 1 to 2 cents a text
+in the US plus about a dollar or two a month for the number; confirm on twilio.com/pricing), and the site has a monthly
+cap (default 500) and an off switch so the bill stays small. Nothing is sent until you finish this section.
+
+A. TWILIO (you do this, on twilio.com, in your own account)
+   1. Sign up at twilio.com and verify your own email and phone.
+   2. UPGRADE the account (add a payment method and a few dollars of balance). On a trial account Twilio only texts
+      numbers you have verified one by one, and adds "Sent from your Twilio trial account" to every text.
+   3. Phone Numbers > Manage > Buy a number. Pick a TOLL-FREE number (starts 833, 844, 855, 866, 877 or 888) with SMS.
+      It is the easiest to get approved for a family site. (A normal local number needs "A2P 10DLC" registration,
+      which is more paperwork and has fees. Phone companies block texts from numbers that are not registered.)
+   4. Complete TOLL-FREE VERIFICATION for that number (Messaging > Regulatory Compliance or Toll-Free Verification in the
+      Twilio console). Approval can take days. Until it is approved texts may be blocked (Twilio error 30032). Useful
+      answers for the form:
+        Use case: A private family website. Family members who sign in add their own mobile number, tick a box agreeing
+        to get texts, and confirm it with a code. Members then send or schedule reminders, birthday greetings,
+        announcements and nudges to other members who opted in. A few dozen texts a month. Replying STOP stops them.
+        Opt-in: A web form behind a sign-in. The member types their own number and ticks: "I agree to get texts from this
+        site at this number: a confirmation code, and the texts family members choose to send me (reminders, birthdays,
+        announcements, nudges). Message and data rates may apply. I can reply STOP to any text to stop them." A code is
+        then texted to that number and must be typed back. (Send Twilio a screenshot of the Texts page if they ask.)
+        Sample messages:
+          [Smiths] Uncle Ray: Dinner at Grandma's is at 5 on Sunday. Bring a dish to share!
+          Smackdown Smiths code: 123456. Good for 10 minutes. Reply STOP to opt out, HELP for help. Msg&data rates may apply.
+   5. Copy three things from the console (Account Dashboard shows the first two):
+        Account SID   (starts with AC)
+        Auth Token    (click "show"; 32 letters and numbers)
+        Your number   in the form +18335550123
+
+B. HOSTINGER hPanel (you do this; never put these in code, on GitHub or in chat)
+   1. Websites > trilicit.live > Node.js app > Environment variables. ADD these three (do not use "replace all"):
+        TWILIO_ACCOUNT_SID = the Account SID
+        TWILIO_AUTH_TOKEN  = the Auth Token
+        TWILIO_FROM        = your Twilio number, like +18335550123
+      Optional: SITE_TIMEZONE = for example America/New_York (default America/Chicago, used until a member picks their own)
+                SMS_TAG       = the word in brackets at the start of each text (default Smiths)
+   2. Save, then restart the app. Open the site as admin > Members > Texting. It should say "Connected".
+   3. Texts page: add your own number, type the code Twilio texts you, then Members > Texting > "Send me a test text".
+
+C. THE WAKE-UP JOB (needed for texts to go out on time)
+   Hostinger puts a Node.js app to sleep after 5 minutes with no visitors, and a sleeping app cannot send a text.
+   Make a job that opens a web address once a minute:
+   1. hPanel > Advanced > Cron Jobs > Create.
+   2. Type: Custom (a command). Schedule: every minute (* * * * *).
+   3. Command:   curl -fsS -m 60 https://trilicit.live/cron/tick > /dev/null
+   The address needs no password, shows nothing, and only does work that is already due.
+   If your plan has no cron jobs: use a free "uptime monitor" (UptimeRobot, cron-job.org) to open
+   https://trilicit.live/cron/tick every 5 minutes. Texts can then be up to 5 minutes late.
+   With neither, texts go out when someone visits the site. A text that is more than an hour late (Members > Texting
+   lets you change that) is skipped, and the person who made it is told.
+   The Texting page shows whether the wake-up is working ("The wake-up call is working").
+
+If something does not work: Members > Texting lists the newest problems in plain words with Twilio's code. Codes you
+may meet: 30032 / 30034 (the number is not approved for texting yet), 21610 (that person replied STOP), 21608 (a trial
+account can only text verified numbers), 20003 (the Account SID or Auth Token is wrong).

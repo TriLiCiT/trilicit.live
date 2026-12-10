@@ -336,4 +336,124 @@ function migrateSocial(db) {
   const def = db.prepare('SELECT id FROM boards WHERE is_default = 1').get() || db.prepare('SELECT id FROM boards ORDER BY position, id LIMIT 1').get();
   db.prepare('UPDATE threads SET board_id = ? WHERE board_id IS NULL').run(def.id);
   db.exec('CREATE INDEX IF NOT EXISTS threads_board ON threads(board_id, pinned DESC, last_activity DESC)');
+
+  migrateTexts(db);
+}
+
+// ---- Text messages (SMS): phone numbers, scheduled texts, and everything sent ----
+function migrateTexts(db) {
+  db.exec(`
+    -- A member's confirmed phone number. Only confirmed numbers are ever texted.
+    -- status: on | paused (the member paused it) | stopped (they replied STOP) | invalid (the number cannot get texts)
+    CREATE TABLE IF NOT EXISTS sms_contacts (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      phone TEXT NOT NULL UNIQUE,
+      status TEXT NOT NULL DEFAULT 'on',
+      verified_at INTEGER NOT NULL,
+      consent_at INTEGER NOT NULL,
+      tz TEXT NOT NULL DEFAULT '',
+      quiet_start INTEGER,
+      quiet_end INTEGER,
+      note TEXT NOT NULL DEFAULT '',
+      updated_at INTEGER NOT NULL
+    );
+
+    -- A confirmation code that was texted to a number. Only a salted hash of the code is kept.
+    CREATE TABLE IF NOT EXISTS sms_codes (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      phone TEXT NOT NULL,
+      salt TEXT NOT NULL,
+      hash TEXT NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      tz TEXT NOT NULL DEFAULT '',
+      consent_at INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL
+    );
+
+    -- A text a member set up to go out later, or on a repeat. Times are kept as a local date and clock time in a
+    -- time zone, so "7:00 AM" stays 7:00 AM when the clocks change.
+    CREATE TABLE IF NOT EXISTS sms_schedule (
+      id INTEGER PRIMARY KEY,
+      created_by INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      title TEXT NOT NULL DEFAULT '',
+      body TEXT NOT NULL,
+      aud_kind TEXT NOT NULL,              -- everyone | group | people
+      aud_ref TEXT NOT NULL DEFAULT '',    -- a group id, or member ids separated by commas
+      include_me INTEGER NOT NULL DEFAULT 0,
+      repeat TEXT NOT NULL,                -- once | daily | weekly | monthly | yearly
+      tz TEXT NOT NULL,
+      local_date TEXT NOT NULL,
+      local_time TEXT NOT NULL,
+      weekdays INTEGER NOT NULL DEFAULT 0,
+      ends_on TEXT,
+      next_run_at INTEGER,
+      next_local TEXT NOT NULL DEFAULT '',
+      last_run_at INTEGER,
+      state TEXT NOT NULL DEFAULT 'active', -- active | paused | done
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS sms_schedule_due ON sms_schedule(state, next_run_at);
+    CREATE INDEX IF NOT EXISTS sms_schedule_owner ON sms_schedule(created_by);
+
+    -- A member can switch off one repeating text without leaving the family.
+    CREATE TABLE IF NOT EXISTS sms_mutes (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      schedule_id INTEGER NOT NULL REFERENCES sms_schedule(id) ON DELETE CASCADE,
+      PRIMARY KEY (user_id, schedule_id)
+    );
+
+    -- One time a text went out (or should have): who made it, what it said, and how it turned out.
+    CREATE TABLE IF NOT EXISTS sms_runs (
+      id INTEGER PRIMARY KEY,
+      schedule_id INTEGER REFERENCES sms_schedule(id) ON DELETE SET NULL,
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      kind TEXT NOT NULL,                  -- scheduled | manual
+      status TEXT NOT NULL DEFAULT 'queued', -- queued | missed | blocked
+      note TEXT NOT NULL DEFAULT '',
+      body TEXT NOT NULL,
+      sender_name TEXT NOT NULL DEFAULT '',
+      fire_at INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      total INTEGER NOT NULL DEFAULT 0,    -- people the text was meant for
+      no_number INTEGER NOT NULL DEFAULT 0,
+      muted INTEGER NOT NULL DEFAULT 0,
+      capped INTEGER NOT NULL DEFAULT 0,
+      held INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS sms_runs_schedule ON sms_runs(schedule_id, id DESC);
+    CREATE INDEX IF NOT EXISTS sms_runs_owner ON sms_runs(created_by, id DESC);
+
+    -- Every text to one phone: waiting, sent, delivered or failed. Confirmation codes and test texts are here too
+    -- (with no run) so the monthly limit counts them.
+    CREATE TABLE IF NOT EXISTS sms_outbox (
+      id INTEGER PRIMARY KEY,
+      run_id INTEGER REFERENCES sms_runs(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,                  -- msg | code | test
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      phone TEXT NOT NULL,
+      parts INTEGER NOT NULL DEFAULT 1,
+      status TEXT NOT NULL,                -- pending | sending | sent | delivered | undelivered | failed | skipped | cancelled | expired | unknown
+      reason TEXT NOT NULL DEFAULT '',
+      send_after INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      provider_sid TEXT NOT NULL DEFAULT '',
+      provider_status TEXT NOT NULL DEFAULT '',
+      error_code INTEGER,
+      error_text TEXT NOT NULL DEFAULT '',
+      alerted INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      claimed_at INTEGER,
+      sent_at INTEGER,
+      checked_at INTEGER,
+      done_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS sms_outbox_due ON sms_outbox(status, send_after);
+    CREATE INDEX IF NOT EXISTS sms_outbox_run ON sms_outbox(run_id);
+    CREATE INDEX IF NOT EXISTS sms_outbox_user ON sms_outbox(user_id, created_at);
+    CREATE INDEX IF NOT EXISTS sms_outbox_phone ON sms_outbox(phone, created_at);
+    CREATE UNIQUE INDEX IF NOT EXISTS sms_outbox_once ON sms_outbox(run_id, user_id) WHERE run_id IS NOT NULL;
+  `);
 }

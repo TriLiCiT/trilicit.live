@@ -1,7 +1,7 @@
 # Smackdown Smiths (trilicit.live)
 
 A private website for our family: a forum with boards, a shared file area with folders, a live chat with threads and
-polls, member profiles, and alerts to phones and browsers.
+polls, member profiles, alerts to phones and browsers, and scheduled text messages.
 Every family member has their own account. The admin invites each person with a one-time link,
 and they pick their own username and password. Display names are set by the admin and are unique,
 so nobody can post as someone else, and every post, upload and message is tied to the account that made it.
@@ -31,12 +31,17 @@ the code, not in this repository, and the site never shows them to anyone.
 | `DISCORD_ID` | Discord server widget on the home page (from the old site). Set it empty to hide the widget. |
 | `DISCORD_WEBHOOK_URL` | Optional. Turns on the Discord feed (see below). The web address Discord gives you for a channel's webhook. Treat it like a password: set it here only. |
 | `GIPHY_API_KEY` | Optional. Turns on the GIF search button in chat. Make a free key (type **API**) at developers.giphy.com. It is sent to members' browsers (GIPHY requires that), so use a key made just for this site. Without it, GIFs still work by pasting a GIPHY link or uploading a .gif. |
+| `TWILIO_ACCOUNT_SID` | Optional. Turns on texting (see "Turning on texts" below). Your Twilio Account SID: starts with `AC`, 34 characters. |
+| `TWILIO_AUTH_TOKEN` | Texting. Your Twilio Auth Token (32 letters and numbers). Treat it like a password: set it here only. Instead of this you can set `TWILIO_API_KEY` (starts with `SK`) and `TWILIO_API_SECRET`. |
+| `TWILIO_FROM` | Texting. The Twilio number the texts come from, like `+18335550123`. Instead of this you can set `TWILIO_MESSAGING_SERVICE_SID` (starts with `MG`). |
+| `SITE_TIMEZONE` | Optional. Time zone used when a member has not picked one for texts. Default `America/Chicago`. |
+| `SMS_TAG` | Optional. The word in brackets at the start of every text. Default `Smiths`, so a text reads `[Smiths] Uncle Ray: Dinner is at 5`. |
 | `CHAT_FLOOD_MAX` | Optional. Most messages one person can send in 10 seconds. Default 20. |
 | `VAPID_SUBJECT` | Optional. An `https:` or `mailto:` address that tells the phone push services who runs the site. Default `https://trilicit.live`. |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | Optional, normally leave unset. The site makes its own alert keys the first time it starts and keeps them in the data folder. If you do set them they must be a matching pair, otherwise they are ignored. |
 | `PORT` | Set by the host. |
 
-Only for automatic tests: `POLL_TICK_MS`, `DISCORD_PACE_MS`, `PUSH_ALLOW_HOSTS`.
+Only for automatic tests: `POLL_TICK_MS`, `DISCORD_PACE_MS`, `PUSH_ALLOW_HOSTS`, `TICK_MS`, `TICK_START_MS`, `BEAT_MIN_MS`, `SMS_PACE_MS`, `SMS_RETRY_SCALE`, `SMS_PROBLEM_MS`, `SMS_CHECK_FIRST_MS`, `SMS_CHECK_EVERY_MS`, `TWILIO_API_BASE`.
 
 ## Deploying on Hostinger (Node.js web app)
 
@@ -54,6 +59,47 @@ Only for automatic tests: `POLL_TICK_MS`, `DISCORD_PACE_MS`, `PUSH_ALLOW_HOSTS`.
    gets posted (new forum threads, @everyone pings, new polls, new files) and whether a short piece of the text is included.
    Anyone who can read that Discord channel sees what is posted, so pick a channel you are happy to share with.
    Private files are never announced.
+
+### Turning on texts (scheduled text messages)
+
+Texts are sent through **Twilio**, a company that sends them for a small fee (roughly a cent or two per text in the
+US, plus about a dollar or two a month for the number; check Twilio's price page). Nothing is sent, and members cannot
+add numbers, until you connect it. The step-by-step version is in `HOSTINGER-SETUP.txt`; in short:
+
+1. Make a Twilio account and **upgrade it** (a trial account can only text numbers you have verified one by one).
+2. Get a US phone number and get it approved for texting: a **toll-free** number plus Twilio's toll-free verification is
+   the simplest for a family site. Without that approval phone companies block the texts (Twilio error 30032, or 30034
+   for a local number that is not registered).
+3. In hPanel open the site's **Node.js app → Environment variables** and add `TWILIO_ACCOUNT_SID`,
+   `TWILIO_AUTH_TOKEN` and `TWILIO_FROM`. Save and restart the app. Do not paste them anywhere else.
+4. Open **Members → Texting**. It should say "Connected". Add your own number on the **Texts** page, then press
+   **Send me a test text** on the Texting page.
+5. In hPanel open **Advanced → Cron Jobs** and add a job that runs **every minute** and opens
+   `https://trilicit.live/cron/tick` (command: `curl -fsS -m 60 https://trilicit.live/cron/tick > /dev/null`).
+   Hostinger puts a Node.js app to sleep after 5 minutes without a visit, and a sleeping site cannot send a text on
+   time. This job wakes it. (If your plan has no cron jobs, a free uptime checker that opens that address every
+   5 minutes works too, with texts up to 5 minutes late.) Without either, texts go out when someone next visits, and
+   one that is more than an hour late (the admin can change that) is skipped instead of arriving at a bad time.
+
+How it works for the family:
+
+- Each person adds **their own** number on the **Texts** page and confirms it with a 6-digit code, after ticking a box
+  that says what they agree to get. Nobody can add a number for someone else. Replying **STOP** to any text stops them
+  (Twilio handles that), and each person can pause or remove their number, pick a time zone and set quiet hours.
+- Any member (or only admins, the admin's choice) can send a text right now or schedule one: once, daily, weekly (pick
+  days), monthly or yearly, to everyone, a group or chosen people, with starters for event reminders, birthdays and
+  anniversaries, announcements, and daily or weekly nudges. `{name}` in the message becomes each person's name as the site shows it (like Aunt May), `{first}` just its first word.
+  Every text starts with `[Smiths] Their Name:` so people know who sent it. Up to 300 characters.
+- The sender sees who got each text (delivered, waiting, or why not), never anyone's number, and gets an alert in the
+  bell when a text did not reach someone. Admins see every scheduled text and only the last four digits of numbers.
+- People can switch off a repeating text for themselves ("Stop these for me").
+- Limits to keep the bill small: a monthly cap for the whole family (default 500 messages), a daily cap per member
+  (default 50), 20 waiting or repeating texts per member, and the admin can turn texting off in one click.
+- The site does not send the same text twice on its own: each one is claimed before it is handed to Twilio, and one the
+  site is unsure about after a crash is marked "may or may not have gone out" and is not resent. (In the rare case the
+  connection to Twilio drops just as a text is handed over, the retry could deliver it twice.) A text that missed its
+  time by more than the late-send window is skipped, not sent at an odd hour. Quiet hours hold a text until they end
+  (or skip it if that means waiting most of a day).
 
 ### Phone and browser alerts
 
@@ -103,6 +149,10 @@ folder is ever lost, members have to turn alerts on again on each device.
   Mentioned people get an alert in the bell, and on their phone or browser if they turned alerts on. The **Ping** button
   on the Family page sends one person a quick "pinged you 👋" alert with an optional note (a minute apart per person,
   and anyone can switch it off for their own page).
+- **Texts**: scheduled text messages to family phones through Twilio (see "Turning on texts"). Each member adds and
+  confirms their own number; anyone can send or schedule a text (once or repeating) for reminders, birthdays,
+  announcements and nudges; members see who got it; admins set limits, see every scheduled text and can switch it all
+  off. Texts are only sent to people who opted in, and only the number's owner can change it.
 - **Alerts**: the bell (and Notifications page) collects mentions, replies, polls, new forum threads and, if you want
   them, new files and every chat message. Under Notification settings each person picks which kinds they hear about,
   hides the message text from alerts if their screen can be seen by others, and sets quiet hours for phone and browser
@@ -127,6 +177,9 @@ folder is ever lost, members have to turn alerts on again on each device.
 - Ordinary profile photos are cropped square and shrunk in the browser to at most 512 px before they upload.
   Animated pictures are kept exactly as they are, together with a still copy that is used when animations are paused.
 - Chat GIFs and pictures from other sites load from GIPHY or Tenor only. Other image links stay plain links.
+- Text messages are not sent by the site itself: it asks Twilio to send them. Twilio sees the number, the text and the
+  time. Phone numbers are stored in the site's database (`DATA_DIR`) and are never shown to other members.
+  Twilio's answers about delivery are checked by the site asking Twilio (no address on the site is opened to Twilio).
 - Phone alerts go through the phone makers' own push services (Google, Apple, Mozilla, Microsoft). What they carry is
   encrypted so only the member's device can read it.
 

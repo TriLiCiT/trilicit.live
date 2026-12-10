@@ -596,5 +596,38 @@ details .menu.inline { max-width: none; margin: .5rem 0 0; min-width: 0; }
 }
 @media (prefers-reduced-motion: reduce) { .toast { animation: none; } .poll-opt .bar { transition: none; } }
 
+/* ---------- Texts (scheduled text messages) ---------- */
+.sms-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .7rem; }
+.sms-item { border: 1px solid var(--line); border-radius: 12px; padding: .75rem .9rem; background: rgba(0, 0, 0, .18); display: flex; flex-direction: column; gap: .45rem; min-width: 0; }
+.sms-item .row { gap: .4rem; }
+.sms-item .row form { margin: 0; }
+.sms-msg { min-width: 0; overflow-wrap: anywhere; }
+.sms-field { border: 1px solid var(--line); border-radius: var(--radius); padding: .9rem 1.1rem 1.1rem; margin: 0; display: flex; flex-direction: column; gap: .7rem; background: rgba(0, 0, 0, .16); min-width: 0; }
+.sms-field legend { font-weight: 700; font-size: .95rem; padding: 0 .45rem; color: var(--lime); }
+.sms-field .check { font-weight: 500; }
+.sms-field select { width: 100%; }
+.sms-people { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: .45rem .8rem; padding: .2rem 0 .2rem 1.6rem; }
+.sms-people .check { min-width: 0; overflow-wrap: anywhere; }
+.sms-days { display: flex; flex-wrap: wrap; gap: .4rem .9rem; }
+.sms-day { min-width: 4.4rem; }
+.sms-run { border-top: 1px solid var(--line); padding: .5rem 0 .1rem; }
+.sms-run summary { cursor: pointer; list-style: none; overflow-wrap: anywhere; }
+.sms-run summary::-webkit-details-marker { display: none; }
+.sms-run summary::before { content: "▸ "; color: var(--muted); }
+.sms-run[open] summary::before { content: "▾ "; }
+.sms-recips { margin: .5rem 0 .2rem; }
+.sms-recips li { flex-direction: row; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .2rem .8rem; }
+.sms-recips li > span { min-width: 0; overflow-wrap: anywhere; }
+.sms-prefs { border-top: 1px solid var(--line); padding-top: .8rem; }
+#sms-count { min-height: 1.3em; }
+#sms-count.over { color: var(--danger); }
+.card .small.block, .note-box .small.block { display: block; }
+@media (max-width: 720px) {
+  .sms-people { grid-template-columns: 1fr 1fr; padding-left: .2rem; }
+  .sms-field { padding: .8rem .8rem 1rem; }
+  .sms-item .row .btn, .sms-item .row form .btn { width: auto; }
+  .sms-recips li { flex-direction: column; align-items: flex-start; }
+}
+
 /* A very long word (an address pasted into a title, say) wraps instead of making the page wider than the screen. */
 h1, h2, h3, .thread-title, .board .grow, .list li a, .page-head p, .status { overflow-wrap: anywhere; }

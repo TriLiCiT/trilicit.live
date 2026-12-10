@@ -17,6 +17,9 @@ import { createDiscord, mountDiscord } from './discord.js';
 import { createPolls, mountPolls } from './polls.js';
 import { mountForum } from './forum.js';
 import { mountGroups } from './groups.js';
+import { createSms } from './sms.js';
+import { mountSms } from './sms-pages.js';
+import { createBeat, mountBeat } from './beat.js';
 import * as cf from './cryptofiles.js';
 import { landingPage, ROBOTS_TXT, LLMS_TXT, SITEMAP_XML } from './public-pages.js';
 
@@ -70,6 +73,8 @@ const notifier = createNotifier({ q, now }, push);
 const discord = createDiscord({ q, now });
 const mentions = createMentions({ q, now, onlineMs: ONLINE_MS });
 const polls = createPolls({ q, now, tx });
+// Things that must happen on time (scheduled texts, poll deadlines) run from the heartbeat; see beat.js.
+const beat = createBeat({ q });
 
 // ---------- passwords & tokens ----------
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
@@ -182,8 +187,10 @@ app.use((req, res, next) => {
                    WHERE s.token_hash = ? AND s.expires_at > ? AND u.disabled = 0`).get(sha(t), now());
     if (row) { req.user = row; req.csrf = row.csrf; }
   }
+  beat.poke();
   next();
 });
+mountBeat(app, beat);   // /cron/tick: opened once a minute by a cron job (needs no sign-in)
 
 const hasUsers = () => q('SELECT COUNT(*) AS n FROM users').get().n > 0;
 
@@ -368,7 +375,7 @@ const onlineNames = () => q('SELECT display_name FROM users WHERE last_seen > ? 
 
 const ctx = {
   db, q, tx, now, when, audit, page, csrfField, csrfOk, canDelete, requireAdmin, onlineNames, refreshDirectory, userDirectory,
-  UPLOAD_DIR, DATA_DIR, MAX_UPLOAD_MB, ONLINE_WINDOW_MS, tooManyTries, recordFail,
+  UPLOAD_DIR, DATA_DIR, MAX_UPLOAD_MB, ONLINE_WINDOW_MS, tooManyTries, recordFail, beat,
   hashPassword, checkPassword, passwordProblem, endAllSessions, startSession,
 };
 // New files in the Photo/Vid & Files area: tell the people who asked to hear about them (never with file names).
@@ -395,6 +402,10 @@ polls.hooks.closed.push((pollId) => {
   } catch (e) { console.error('poll result alert failed:', e.message); }
 });
 setInterval(() => { try { polls.closeDue(); } catch (e) { console.error('poll timer failed:', e.message); } }, Number(process.env.POLL_TICK_MS) || 30_000).unref();
+// Text messages (Twilio): see sms.js. Each member's number, scheduling and sending all live there.
+const sms = createSms({ q, now, tx, audit }, { notifier });
+beat.add('polls', () => polls.closeDue());
+beat.add('texts', (source) => sms.tick(source));
 
 // ---------- members (admin) ----------
 function adminPage(req, { link = '', linkFor = '', error = '' } = {}) {
@@ -403,7 +414,7 @@ function adminPage(req, { link = '', linkFor = '', error = '' } = {}) {
                      WHERE i.expires_at > ? ORDER BY i.created_at DESC`).all(now());
   return page(req, {
     title: 'Members', active: 'admin', body: `
-    <div class="page-head"><h1>Members</h1><span class="row"><span class="muted">${users.length} account${users.length === 1 ? '' : 's'}</span><a class="btn small" href="/admin/activity">Activity log (who uploaded what)</a><a class="btn small" href="/admin/groups">Ping groups</a><a class="btn small" href="/admin/boards">Forum boards</a><a class="btn small" href="/admin/discord">Discord feed</a></span></div>
+    <div class="page-head"><h1>Members</h1><span class="row"><span class="muted">${users.length} account${users.length === 1 ? '' : 's'}</span><a class="btn small" href="/admin/activity">Activity log (who uploaded what)</a><a class="btn small" href="/admin/groups">Ping groups</a><a class="btn small" href="/admin/boards">Forum boards</a><a class="btn small" href="/admin/discord">Discord feed</a><a class="btn small" href="/admin/texts">Texting</a></span></div>
     ${link ? `<section class="card linkbox">
       <h2>Link for ${esc(linkFor)}</h2>
       <p class="muted">Send this to them by text or email. It works once and expires in ${INVITE_DAYS} days. It won't be shown again.</p>
@@ -557,6 +568,7 @@ mountNotify(app, ctx, notifier, push);
 mountPolls(app, ctx, polls);
 mountGroups(app, ctx);
 mountDiscord(app, ctx, discord);
+mountSms(app, ctx, sms);
 
 // ---------- forum: boards, threads, pinned and locked threads (forum.js) ----------
 mountForum(app, ctx, F, { mentions, notifier, discord, polls });
@@ -567,6 +579,7 @@ mountChat(app, ctx, F, { mentions, notifier, discord, polls });
 app.use((req, res) => res.status(404).send(page(req, { title: 'Not found', body: '<p>Nothing here. <a href="/">Go home</a></p>' })));
 
 app.listen(PORT, () => {
+  beat.start();
   console.log(`Smackdown Smiths running on port ${PORT}. Data folder: ${DATA_DIR}`);
   if (!hasUsers()) console.log(SETUP_CODE ? 'No accounts yet: open /setup to create the admin account.' : 'No accounts yet: set SETUP_CODE, then open /setup.');
 });
