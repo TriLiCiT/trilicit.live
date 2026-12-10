@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDb } from './db.js';
 import { esc, richText, when, bytes, avatar, layout, brand } from './views.js';
+import { landingPage, ROBOTS_TXT, LLMS_TXT, SITEMAP_XML } from './public-pages.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
@@ -105,7 +106,11 @@ app.use((req, res, next) => {
 app.use('/static', express.static(path.join(here, 'public'), { maxAge: '1h' }));
 app.use(express.urlencoded({ extended: false, limit: '200kb' }));
 app.use(express.json({ limit: '50kb' }));
-app.get('/robots.txt', (req, res) => res.type('text').send('User-agent: *\nDisallow: /\n'));
+// Crawlers may read only the public front page, llms.txt and the sitemap (see public-pages.js).
+app.get('/robots.txt', (req, res) => res.type('text').send(ROBOTS_TXT));
+const publicHeaders = (res) => { res.setHeader('X-Robots-Tag', 'index, follow'); res.setHeader('Cache-Control', 'public, max-age=300'); };
+app.get('/llms.txt', (req, res) => { publicHeaders(res); res.type('text/plain; charset=utf-8').send(LLMS_TXT); });
+app.get('/sitemap.xml', (req, res) => { publicHeaders(res); res.type('application/xml').send(SITEMAP_XML); });
 
 app.use((req, res, next) => {
   const t = cookieToken(req);
@@ -257,6 +262,14 @@ app.post('/join/:t', (req, res) => {
   q('DELETE FROM invites WHERE token_hash = ?').run(inv.token_hash);
   startSession(req, res, id);
   res.redirect('/');
+});
+
+// ---------- public front page for signed-out visitors (members get their dashboard at /) ----------
+app.get('/', (req, res, next) => {
+  if (req.user) return next();
+  publicHeaders(res);
+  res.setHeader('Cache-Control', 'no-cache');
+  res.send(landingPage({ discordId: DISCORD_ID }));
 });
 
 // ---------- everything below needs a signed-in member ----------
