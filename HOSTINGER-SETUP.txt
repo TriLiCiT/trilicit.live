@@ -1,0 +1,25 @@
+SMACKDOWN SMITHS - HOW TO PUT THIS ON HOSTINGER (trilicit.live)
+
+This is a Node.js app, not plain HTML. Hostinger only runs it if trilicit.live is set up as a
+"Web App" (Node.js). Copying these files into public_html with File Manager will NOT work.
+
+1. Back up the old site (you already have public_html.zip) and export the DNS zone.
+2. trilicit.live is the plan's main domain, so first make kaleiasmith.com the main domain.
+3. Remove the trilicit.live website. Leave "Delete email service" UNCHECKED.
+4. Websites > Create site > Web App > choose trilicit.live > "Upload your files".
+5. Upload smackdown-smiths-upload.zip (package.json is at the top level of that zip).
+6. Build settings:
+     Framework:      Express (or Other)
+     Node version:   22 or 24
+     Root directory: leave as the top level (".")
+     Package manager: npm
+     Entry file:     server.js
+   Environment variables:
+     SETUP_CODE = a secret code only you know (used once to create your admin account)
+     DATA_DIR   = /home/u505143461/smiths-data
+   Optional: SITE_NAME, MAX_UPLOAD_MB (default 500), DISCORD_ID (empty hides the Discord widget)
+7. Deploy. When it finishes, open https://trilicit.live/setup, enter the SETUP_CODE and make your
+   admin account. Then go to Members and make an invite link for each family member.
+
+DATA_DIR holds the database and every upload. Keep it outside public_html/hbuilds so redeploys
+never erase it, and back that folder up now and then.
