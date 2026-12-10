@@ -8,7 +8,8 @@ document.querySelectorAll('[data-toggle]').forEach((btn) => {
   btn.addEventListener('click', () => {
     const el = document.querySelector(btn.dataset.toggle);
     el.hidden = !el.hidden;
-    if (!el.hidden) el.querySelector('input,textarea')?.focus();
+    // Put the cursor in the first box you can type in (the hidden security field that starts most forms can't hold it).
+    if (!el.hidden) (el.querySelector('[data-focus]') || el.querySelector('input:not([type=hidden]):not([type=file]):not([type=checkbox]),textarea'))?.focus();
   });
 });
 

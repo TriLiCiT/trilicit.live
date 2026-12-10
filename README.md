@@ -73,11 +73,14 @@ folder is ever lost, members have to turn alerts on again on each device.
 ## What it does
 
 - **Forum with boards**: boards (a new site starts with General, Plans & events, Recipes & food, Photos & memories;
-  the admin can add, rename, reorder and delete boards under Forum → Manage boards). Start threads in a board, reply,
+  admins add, rename and delete boards right on the Forum pages with the "New board" button and each board's
+  "Edit board" panel, and reorder them or pick the main board under Forum → Manage boards; on that page an admin can
+  also switch on "Let every member add boards", after which members can add boards and rename or delete only the
+  ones they added; deleting a board moves its threads to the main board). Start threads in a board, reply,
   attach any files (they are filed in the "Forum attachments" folder), add a poll, @mention people (type @ for
   suggestions). Admins can pin a thread to the top, lock it (only admins can reply) and move it to another board.
   You can delete your own posts. A site that already had threads keeps them all in General.
-- **Photos & files**: folders (any member can make them, up to 6 levels deep). Pick a folder when you upload, or
+- **Photo/Vid & Files**: folders (any member can make them, up to 6 levels deep). Pick a folder when you upload, or
   start a new one on the spot. Every file shows who uploaded it and when (in your own time zone). Photos, videos and
   audio play in the page, other files download. Search, sort, filter by type, grid or list view.
   Starter folders (Photos, Videos, Music, Documents, Family events) are made on a brand-new site.

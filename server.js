@@ -1,4 +1,4 @@
-// Smackdown Smiths: a private family website with a forum, shared photos & files, and live chat.
+// Smackdown Smiths: a private family website with a forum, shared photos, videos & files, and live chat.
 // Every family member has their own login. The admin invites people with one-time links.
 import express from 'express';
 import crypto from 'node:crypto';
@@ -165,7 +165,7 @@ app.get('/sw.js', (req, res) => {
 app.get('/manifest.webmanifest', (req, res) => {
   res.setHeader('Cache-Control', 'public, max-age=3600');
   res.type('application/manifest+json').send(JSON.stringify({
-    name: SITE_NAME, short_name: 'Smiths', description: 'A private family site: forum, photos and files, and chat.',
+    name: SITE_NAME, short_name: 'Smiths', description: 'A private family site: forum, photos, videos and files, and chat.',
     start_url: '/', scope: '/', display: 'standalone', orientation: 'any', background_color: '#040a07', theme_color: '#040a07',
     icons: [
       { src: '/static/img/icon-192.png', sizes: '192x192', type: 'image/png' },
@@ -371,13 +371,13 @@ const ctx = {
   UPLOAD_DIR, DATA_DIR, MAX_UPLOAD_MB, ONLINE_WINDOW_MS, tooManyTries, recordFail,
   hashPassword, checkPassword, passwordProblem, endAllSessions, startSession,
 };
-// New files in the Photos & files area: tell the people who asked to hear about them (never with file names).
+// New files in the Photo/Vid & Files area: tell the people who asked to hear about them (never with file names).
 ctx.onUploaded = ({ user, count, folder, folderId }) => {
   if (!count) return;
   const others = mentions.users().map((u) => u.id).filter((id) => id !== user.id);
   const url = folderId ? `/media?folder=${folderId}` : '/media';
   notifier.notify({
-    to: others, type: 'files', actor: user.id, title: (n) => (n > 1 ? `${n} new uploads in Photos & files` : `${user.display_name} added ${count} file${count === 1 ? '' : 's'}`),
+    to: others, type: 'files', actor: user.id, title: (n) => (n > 1 ? `${n} new uploads in Photo/Vid & Files` : `${user.display_name} added ${count} file${count === 1 ? '' : 's'}`),
     body: `${count} file${count === 1 ? '' : 's'} in ${folder}`, url, ref: 'files', merge: true, pushEvery: 120_000,
   });
   discord.post('files', { title: `🖼️ ${user.display_name} added ${count} file${count === 1 ? '' : 's'} to ${folder}`, url, author: user.display_name });

@@ -578,8 +578,10 @@ details .menu.inline { max-width: none; margin: .5rem 0 0; min-width: 0; }
 .board-form { gap: .5rem; flex-wrap: wrap; }
 .board-form input:not(.icon-in) { width: auto; min-width: 0; }
 .board-form input[name=name] { flex: 1 1 160px; }
+.board-form input[name=description] { flex: 1 1 14rem; }
 .boards-admin { list-style: none; margin: 0; padding: 0; }
 .boards-admin li { padding: .55rem 0; border-top: 1px solid var(--line); gap: .8rem; flex-wrap: wrap; }
+.boards-admin li > form.board-form { flex: 1 1 26rem; }
 .boards-admin li > .row { margin-left: auto; }
 
 @media (max-width: 720px) {
@@ -587,6 +589,8 @@ details .menu.inline { max-width: none; margin: .5rem 0 0; min-width: 0; }
   .msg.thread-root .bubble { max-width: 94%; }
   .poll-pop { left: .4rem; right: .4rem; max-width: none; bottom: 7.4rem; }
   .board-grid { grid-template-columns: 1fr; }
+  .board-form input[name=description] { flex-basis: 100%; } /* emoji and name on one line, the one-line description under them */
+  .boards-admin li > .row { margin-left: 0; }
   .family-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem; }
   .ping-form input { min-width: 0; flex: 1 1 100%; }
 }

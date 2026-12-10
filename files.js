@@ -207,7 +207,7 @@ export function mountFiles(app, ctx) {
   app.get('/f/:id/:name?', (req, res) => {
     const f = q('SELECT * FROM files WHERE id = ?').get(Number(req.params.id));
     if (!f) return res.status(404).send('Not found');
-    if (f.is_private) return res.status(403).send('This file is password protected. Open it from Photos & files.');
+    if (f.is_private) return res.status(403).send('This file is password protected. Open it from Photo/Vid & Files.');
     const inline = f.kind !== 'file' || f.mime === 'application/pdf';
     const forceDl = req.query.dl === '1' || !inline;
     res.setHeader('Cache-Control', 'private, max-age=86400');
@@ -341,8 +341,8 @@ export function mountFiles(app, ctx) {
     const empty = !files.length && !subfolders.length;
     const showUpload = empty || req.query.upload === '1';
     res.send(page(req, {
-      title: cur ? cur.name : 'Photos & files', active: 'media', body: `
-    <div class="page-head"><h1>${cur ? esc(cur.name) : 'Photos &amp; files'}</h1><span class="row"><span class="muted">${total.n} item${total.n === 1 ? '' : 's'} on the site · ${bytes(total.s)} used</span><button type="button" class="btn primary" data-toggle="#upload-form">⬆ Upload${cur ? ' here' : ''}</button></span></div>
+      title: cur ? cur.name : 'Photo/Vid & Files', active: 'media', body: `
+    <div class="page-head"><h1>${cur ? esc(cur.name) : 'Photo/Vid &amp; Files'}</h1><span class="row"><span class="muted">${total.n} item${total.n === 1 ? '' : 's'} on the site · ${bytes(total.s)} used</span><button type="button" class="btn primary" data-toggle="#upload-form">⬆ Upload${cur ? ' here' : ''}</button></span></div>
     ${crumbs(cur, !browsing ? (text ? `Search: ${text}` : 'Everything') : '')}
     ${err}${ok}
     <form id="upload-form" class="card stack upload-box" method="post" action="/media/upload" enctype="multipart/form-data" data-upload${showUpload ? '' : ' hidden'}>
@@ -579,6 +579,7 @@ export function mountFiles(app, ctx) {
     upload: 'Uploaded', file_delete: 'Deleted a file', file_move: 'Moved a file', folder_create: 'Made a folder', folder_rename: 'Renamed a folder',
     folder_delete: 'Deleted a folder', private_unlock: 'Opened a private file', private_unlock_failed: 'Wrong password on a private file',
     private_password_change: 'Changed a private file password', profile_photo: 'Changed profile photo',
+    board_add: 'Added a forum board', board_edit: 'Changed a forum board', board_delete: 'Deleted a forum board', board_access: 'Changed who can add boards',
   };
   const parse = (s) => { try { return JSON.parse(s) || {}; } catch { return {}; } };
   function describe(r) {
@@ -594,6 +595,10 @@ export function mountFiles(app, ctx) {
       case 'folder_delete': return `<i>${esc(d.name)}</i>`;
       case 'private_unlock': case 'private_unlock_failed': case 'private_password_change': return link(name);
       case 'profile_photo': return '';
+      case 'board_add': return `<b>${esc(d.name)}</b>`;
+      case 'board_edit': return d.from && d.from !== d.name ? `<i>${esc(d.from)}</i> → <b>${esc(d.name)}</b>` : `<b>${esc(d.name)}</b>`;
+      case 'board_delete': return `<b>${esc(d.name)}</b>${d.moved ? ` <span class="muted">(${d.moved} thread${d.moved === 1 ? '' : 's'} moved to the main board)</span>` : ''}`;
+      case 'board_access': return d.open ? 'Every member can add boards' : 'Only admins can add boards';
       default: return esc(r.detail || '');
     }
   }

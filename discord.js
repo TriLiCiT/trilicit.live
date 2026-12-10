@@ -9,7 +9,7 @@ export const FEED_EVENTS = [
   { id: 'forum', label: 'New forum threads', def: true },
   { id: 'everyone', label: '@everyone pings (chat and forum)', def: true },
   { id: 'poll', label: 'New polls', def: true },
-  { id: 'files', label: 'New photos & files in the file area', def: true },
+  { id: 'files', label: 'New uploads in Photo/Vid & Files', def: true },
 ];
 const clip = (s, n) => { const t = String(s ?? ''); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

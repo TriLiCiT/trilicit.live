@@ -30,6 +30,55 @@ export function mountForum(app, ctx, F, { mentions, notifier, discord, polls }) 
                           (SELECT MAX(last_activity) FROM threads t WHERE t.board_id = b.id) AS last_activity
                           FROM boards b ORDER BY b.position, b.id`).all();
   const defaultBoard = () => q('SELECT * FROM boards WHERE is_default = 1').get() || q('SELECT * FROM boards ORDER BY position, id LIMIT 1').get();
+  const boardById = (id) => q('SELECT * FROM boards WHERE id = ?').get(Number(id));
+
+  // Who may add and change boards: admins always. An admin can also let every member add boards;
+  // members can then rename or delete only the boards they added themselves.
+  const getSetting = (k) => q('SELECT value FROM settings WHERE key = ?').get(k)?.value;
+  const putSetting = (k, v) => q('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(k, v);
+  const boardsOpen = () => getSetting('boards_open') === '1';
+  const canAddBoard = (req) => !!req.user.is_admin || boardsOpen();
+  const canEditBoard = (req, b) => !!req.user.is_admin || (boardsOpen() && !b.is_default && b.created_by === req.user.id);
+
+  const cleanOne = (s, n) => String(s || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
+  const boardFields = (req) => ({ icon: cleanOne(req.body.icon, 8), name: cleanOne(req.body.name, 40), description: cleanOne(req.body.description, 120) });
+  const nameTaken = (name, exceptId = 0) => q('SELECT 1 FROM boards WHERE name = ? AND id != ?').get(name, exceptId);
+  const boardInputs = (b = {}) => `
+        <input name="icon" maxlength="8" value="${esc(b.icon || '')}" placeholder="🍳" class="icon-in" aria-label="Emoji">
+        <input name="name" required maxlength="40" value="${esc(b.name || '')}" placeholder="Name, e.g. Recipes" aria-label="Board name" data-focus>
+        <input name="description" maxlength="120" value="${esc(b.description || '')}" placeholder="One line about it (optional)" class="grow" aria-label="Description">`;
+  const banner = ({ msg = '', error = '' } = {}) => `${msg ? `<p class="ok">${esc(msg)}</p>` : ''}${error ? `<p class="error">${esc(error)}</p>` : ''}`;
+  // Short fixed messages after a change (the address only carries a code, never text).
+  const NOTES = { added: 'Board added. Be the first to start a thread in it.', saved: 'Board saved.', deleted: 'Board deleted. Its threads moved to the main board.' };
+
+  // The three changes, shared by the Forum pages and the admin page. Each returns { error } or the result.
+  function addBoard(req) {
+    const f = boardFields(req);
+    if (!f.name) return { error: 'A board needs a name.' };
+    if (nameTaken(f.name)) return { error: `There is already a board called "${f.name}".` };
+    const pos = (q('SELECT MAX(position) AS m FROM boards').get().m ?? -1) + 1;
+    const id = Number(q('INSERT INTO boards (name, description, icon, position, created_by, created_at) VALUES (?,?,?,?,?,?)').run(f.name, f.description, f.icon, pos, req.user.id, now()).lastInsertRowid);
+    audit(req.user.id, 'board_add', id, { name: f.name });
+    return { id };
+  }
+  function changeBoard(req, b) {
+    const f = boardFields(req);
+    if (!f.name) return { error: 'A board needs a name.' };
+    if (nameTaken(f.name, b.id)) return { error: `There is already a board called "${f.name}".` };
+    q('UPDATE boards SET name = ?, description = ?, icon = ? WHERE id = ?').run(f.name, f.description, f.icon, b.id);
+    audit(req.user.id, 'board_edit', b.id, { name: f.name, from: b.name });
+    return {};
+  }
+  function dropBoard(req, b) {
+    if (b.is_default) return { error: 'The main board cannot be deleted. Make another board the main one first.' };
+    const to = q('SELECT id FROM boards WHERE id != ? ORDER BY is_default DESC, position, id LIMIT 1').get(b.id);
+    if (!to) return { error: 'The last board cannot be deleted.' };
+    const moved = q('SELECT COUNT(*) AS n FROM threads WHERE board_id = ?').get(b.id).n;
+    tx(() => { q('UPDATE threads SET board_id = ? WHERE board_id = ?').run(to.id, b.id); q('DELETE FROM boards WHERE id = ?').run(b.id); });
+    audit(req.user.id, 'board_delete', b.id, { name: b.name, moved });
+    return {};
+  }
+
   const THREADS = `SELECT t.*, u.display_name AS author, b.name AS board_name, b.icon AS board_icon,
       (SELECT COUNT(*) FROM posts p WHERE p.thread_id = t.id) - 1 AS replies,
       (SELECT u2.display_name FROM posts p JOIN users u2 ON u2.id = p.user_id WHERE p.thread_id = t.id ORDER BY p.id DESC LIMIT 1) AS last_author,
@@ -57,12 +106,17 @@ export function mountForum(app, ctx, F, { mentions, notifier, discord, polls }) 
     <script src="/static/js/mention-pop.js" defer></script>`;
 
   // ----- boards overview -----
-  app.get('/forum', (req, res) => {
+  function forumHome(req, note = {}) {
     const list = boards();
     const latest = q(`${THREADS} ORDER BY t.last_activity DESC LIMIT 10`).all();
-    res.send(page(req, {
+    const canAdd = canAddBoard(req);
+    return page(req, {
       title: 'Forum', active: 'forum', body: `
-    <div class="page-head"><h1>Forum</h1><span class="row">${req.user.is_admin ? '<a class="btn small" href="/admin/boards">Manage boards</a>' : ''}<button class="btn primary" data-toggle="#new-thread">Start a thread</button></span></div>
+    <div class="page-head"><h1>Forum</h1><span class="row">${req.user.is_admin ? '<a class="btn small" href="/admin/boards">⚙ Manage boards</a>' : ''}${canAdd ? '<button type="button" class="btn small" data-toggle="#new-board">＋ New board</button>' : ''}<button type="button" class="btn primary" data-toggle="#new-thread">Start a thread</button></span></div>
+    ${banner(note)}
+    ${canAdd ? `<form id="new-board" class="card row board-form" method="post" action="/forum/boards"${note.error && note.values ? '' : ' hidden'}>${csrfField(req)}
+      ${boardInputs(note.values)}
+      <button class="btn primary">Add board</button></form>` : ''}
     ${newThreadForm(req, defaultBoard().id)}
     <div class="board-grid">${list.map((b) => `
       <a class="card board" href="/forum/board/${b.id}">
@@ -72,20 +126,65 @@ export function mountForum(app, ctx, F, { mentions, notifier, discord, polls }) 
       </a>`).join('')}</div>
     <h2 class="sect">Latest threads</h2>
     ${latest.length ? `<ul class="threads">${latest.map((t) => threadRow(t, true)).join('')}</ul>` : '<p class="muted center">No threads yet. Start the first one!</p>'}`,
-    }));
-  });
+    });
+  }
+  const noteFor = (req, allowed) => { const k = String(req.query.note || ''); return allowed.includes(k) ? { msg: NOTES[k] } : {}; };
+  app.get('/forum', (req, res) => res.send(forumHome(req, noteFor(req, ['deleted']))));
 
-  app.get('/forum/board/:id(\\d+)', (req, res) => {
-    const b = q('SELECT * FROM boards WHERE id = ?').get(Number(req.params.id));
-    if (!b) return res.status(404).send(page(req, { title: 'Not found', active: 'forum', body: '<p>That board does not exist. <a href="/forum">Back to the forum</a></p>' }));
+  function boardPage(req, b, note = {}) {
     const threads = q(`${THREADS} WHERE t.board_id = ? ORDER BY t.pinned DESC, t.last_activity DESC`).all(b.id);
-    res.send(page(req, {
+    const canEdit = canEditBoard(req, b);
+    const n = q('SELECT COUNT(*) AS n FROM threads WHERE board_id = ?').get(b.id).n;
+    const main = defaultBoard();
+    return page(req, {
       title: b.name, active: 'forum', body: `
     <p><a href="/forum" class="muted">← Forum</a></p>
-    <div class="page-head"><div><h1>${esc(b.icon)} ${esc(b.name)}</h1>${b.description ? `<p class="muted">${esc(b.description)}</p>` : ''}</div><button class="btn primary" data-toggle="#new-thread">Start a thread</button></div>
+    <div class="page-head"><div><h1>${esc(b.icon)} ${esc(b.name)}</h1>${b.description ? `<p class="muted">${esc(b.description)}</p>` : ''}</div><span class="row">${canEdit ? '<button type="button" class="btn small" data-toggle="#edit-board">✎ Edit board</button>' : ''}<button type="button" class="btn primary" data-toggle="#new-thread">Start a thread</button></span></div>
+    ${banner(note)}
+    ${canEdit ? `<div id="edit-board" class="card stack"${note.error ? '' : ' hidden'}>
+      <h2>Edit this board</h2>
+      <form method="post" action="/forum/board/${b.id}/edit" class="row board-form">${csrfField(req)}
+        ${boardInputs(note.values || b)}
+        <button class="btn primary">Save</button></form>
+      ${b.is_default
+    ? `<p class="muted small">This is the main board, so it cannot be deleted.${req.user.is_admin ? ' To delete it, make another board the main one first on <a href="/admin/boards">Manage boards</a>.' : ''}</p>`
+    : `<form method="post" action="/forum/board/${b.id}/delete" class="row" data-confirm="${esc(`Delete the board "${b.name}"? ${n ? `Its ${n} thread${n === 1 ? '' : 's'} move${n === 1 ? 's' : ''} to ${main.name}.` : 'It has no threads.'} Nothing is lost.`)}">${csrfField(req)}
+        <button class="btn small danger">🗑 Delete this board</button>
+        <span class="muted small">${n ? `Its ${n} thread${n === 1 ? '' : 's'} move${n === 1 ? 's' : ''} to ${esc(main.name)}. Nothing is lost.` : 'It has no threads.'}</span></form>`}
+    </div>` : ''}
     ${newThreadForm(req, b.id)}
     ${threads.length ? `<ul class="threads">${threads.map((t) => threadRow(t, false)).join('')}</ul>` : '<p class="muted center">No threads in this board yet. Start the first one!</p>'}`,
-    }));
+    });
+  }
+  const noBoard = (req, res) => res.status(404).send(page(req, { title: 'Not found', active: 'forum', body: '<p>That board does not exist. <a href="/forum">Back to the forum</a></p>' }));
+  app.get('/forum/board/:id(\\d+)', (req, res) => {
+    const b = boardById(req.params.id);
+    if (!b) return noBoard(req, res);
+    res.send(boardPage(req, b, noteFor(req, ['added', 'saved'])));
+  });
+
+  // Add, change and delete boards from the Forum pages (admins, or every member when an admin has allowed adding).
+  app.post('/forum/boards', (req, res) => {
+    if (!canAddBoard(req)) return res.status(403).send(forumHome(req, { error: 'Only an admin can add boards.' }));
+    const r = addBoard(req);
+    if (r.error) return res.status(400).send(forumHome(req, { error: r.error, values: boardFields(req) }));
+    res.redirect(`/forum/board/${r.id}?note=added`);
+  });
+  app.post('/forum/board/:id(\\d+)/edit', (req, res) => {
+    const b = boardById(req.params.id);
+    if (!b) return noBoard(req, res);
+    if (!canEditBoard(req, b)) return res.status(403).send(boardPage(req, b, { error: 'You cannot change this board.' }));
+    const r = changeBoard(req, b);
+    if (r.error) return res.status(400).send(boardPage(req, b, { error: r.error, values: boardFields(req) }));
+    res.redirect(`/forum/board/${b.id}?note=saved`);
+  });
+  app.post('/forum/board/:id(\\d+)/delete', (req, res) => {
+    const b = boardById(req.params.id);
+    if (!b) return res.redirect('/forum');
+    if (!canEditBoard(req, b)) return res.status(403).send(boardPage(req, b, { error: 'You cannot delete this board.' }));
+    const r = dropBoard(req, b);
+    if (r.error) return res.status(400).send(boardPage(req, b, { error: r.error }));
+    res.redirect('/forum?note=deleted');
   });
 
   // ----- start a thread -----
@@ -212,7 +311,7 @@ export function mountForum(app, ctx, F, { mentions, notifier, discord, polls }) 
     const p = q('SELECT * FROM posts WHERE id = ?').get(Number(req.params.id));
     if (!p || !canDelete(req, p.user_id)) return res.status(403).send('You can only delete your own posts.');
     const first = q('SELECT MIN(id) AS id FROM posts WHERE thread_id = ?').get(p.thread_id).id;
-    // Photos and files from deleted posts stay in "Photos & files".
+    // Photos and files from deleted posts stay in "Photo/Vid & Files".
     if (first === p.id) {
       q('DELETE FROM threads WHERE id = ?').run(p.thread_id);
       return res.redirect('/forum');
@@ -246,32 +345,34 @@ export function mountForum(app, ctx, F, { mentions, notifier, discord, polls }) 
     res.redirect(`/forum/${t.id}`);
   });
 
-  // ----- admin: manage boards -----
-  const cleanOne = (s, n) => String(s || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
-  function boardsPage(req, { msg = '', error = '' } = {}) {
+  // ----- admin: manage boards (all boards in one place: add, rename, reorder, choose the main one, delete) -----
+  function boardsPage(req, { msg = '', error = '', values } = {}) {
     const list = boards();
     return page(req, {
       title: 'Forum boards', active: 'admin', body: `
-    <p><a href="/admin" class="muted">← Members</a></p>
+    <p><a href="/forum" class="muted">← Forum</a> <span class="muted">·</span> <a href="/admin" class="muted">Members</a></p>
     <h1>Forum boards</h1>
-    <p class="muted">Boards sort the forum into topics. Threads from before boards existed are in the first board. Deleting a board moves its threads to the main board; nothing is lost.</p>
-    ${msg ? `<p class="ok">${esc(msg)}</p>` : ''}${error ? `<p class="error">${esc(error)}</p>` : ''}
+    <p class="muted">Boards sort the forum into topics. Threads from before boards existed are in the main board. Deleting a board moves its threads to the main board; nothing is lost. You can also add, edit and delete boards right on the Forum pages.</p>
+    ${banner({ msg, error })}
     <section class="card stack">
       <h2>New board</h2>
       <form method="post" action="/admin/boards" class="row board-form">${csrfField(req)}
-        <input name="icon" maxlength="8" placeholder="🍳" class="icon-in" aria-label="Emoji">
-        <input name="name" required maxlength="40" placeholder="Name, e.g. Recipes" aria-label="Board name">
-        <input name="description" maxlength="120" placeholder="One line about it (optional)" class="grow" aria-label="Description">
+        ${boardInputs(values)}
         <button class="btn primary">Add board</button></form>
+    </section>
+    <section class="card stack">
+      <h2>Who can add boards</h2>
+      <form method="post" action="/admin/boards/open" class="row">${csrfField(req)}
+        <label class="check"><input type="checkbox" name="open" value="1"${boardsOpen() ? ' checked' : ''}> Let every member add boards. They can rename or delete only the boards they added; you can still change any board.</label>
+        <button class="btn small">Save</button></form>
+      <p class="muted small">${boardsOpen() ? 'Right now every member can add boards.' : 'Right now only admins can add boards.'}</p>
     </section>
     <section class="card">
       <h2>Boards</h2>
       <ul class="list boards-admin">${list.map((b, i) => `
         <li class="row between">
           <form method="post" action="/admin/boards/${b.id}" class="row board-form grow">${csrfField(req)}
-            <input name="icon" maxlength="8" value="${esc(b.icon)}" class="icon-in" aria-label="Emoji">
-            <input name="name" required maxlength="40" value="${esc(b.name)}" aria-label="Board name">
-            <input name="description" maxlength="120" value="${esc(b.description)}" class="grow" aria-label="Description">
+            ${boardInputs(b)}
             <button class="btn small">Save</button></form>
           <span class="row">
             <span class="muted small">${b.n_threads} thread${b.n_threads === 1 ? '' : 's'}${b.is_default ? ' · main board' : ''}</span>
@@ -284,25 +385,23 @@ export function mountForum(app, ctx, F, { mentions, notifier, discord, polls }) 
     </section>`,
     });
   }
-  const boardFields = (req) => ({ icon: cleanOne(req.body.icon, 8), name: cleanOne(req.body.name, 40), description: cleanOne(req.body.description, 120) });
-  const nameTaken = (name, exceptId = 0) => q('SELECT 1 FROM boards WHERE name = ? AND id != ?').get(name, exceptId);
   app.get('/admin/boards', requireAdmin, (req, res) => res.send(boardsPage(req)));
   app.post('/admin/boards', requireAdmin, (req, res) => {
-    const f = boardFields(req);
-    if (!f.name) return res.status(400).send(boardsPage(req, { error: 'A board needs a name.' }));
-    if (nameTaken(f.name)) return res.status(400).send(boardsPage(req, { error: `There is already a board called "${f.name}".` }));
-    const pos = (q('SELECT MAX(position) AS m FROM boards').get().m ?? -1) + 1;
-    q('INSERT INTO boards (name, description, icon, position, created_by, created_at) VALUES (?,?,?,?,?,?)').run(f.name, f.description, f.icon, pos, req.user.id, now());
-    audit(req.user.id, 'board_add', null, { name: f.name });
+    const r = addBoard(req);
+    if (r.error) return res.status(400).send(boardsPage(req, { error: r.error, values: boardFields(req) }));
+    res.redirect('/admin/boards');
+  });
+  app.post('/admin/boards/open', requireAdmin, (req, res) => {
+    const open = req.body.open === '1';
+    putSetting('boards_open', open ? '1' : '0');
+    audit(req.user.id, 'board_access', null, { open });
     res.redirect('/admin/boards');
   });
   app.post('/admin/boards/:id(\\d+)', requireAdmin, (req, res) => {
-    const b = q('SELECT * FROM boards WHERE id = ?').get(Number(req.params.id));
+    const b = boardById(req.params.id);
     if (!b) return res.status(404).send(boardsPage(req, { error: 'No such board.' }));
-    const f = boardFields(req);
-    if (!f.name) return res.status(400).send(boardsPage(req, { error: 'A board needs a name.' }));
-    if (nameTaken(f.name, b.id)) return res.status(400).send(boardsPage(req, { error: `There is already a board called "${f.name}".` }));
-    q('UPDATE boards SET name = ?, description = ?, icon = ? WHERE id = ?').run(f.name, f.description, f.icon, b.id);
+    const r = changeBoard(req, b);
+    if (r.error) return res.status(400).send(boardsPage(req, { error: r.error }));
     res.redirect('/admin/boards');
   });
   app.post('/admin/boards/:id(\\d+)/:dir(up|down)', requireAdmin, (req, res) => {
@@ -317,11 +416,10 @@ export function mountForum(app, ctx, F, { mentions, notifier, discord, polls }) 
     res.redirect('/admin/boards');
   });
   app.post('/admin/boards/:id(\\d+)/delete', requireAdmin, (req, res) => {
-    const b = q('SELECT * FROM boards WHERE id = ?').get(Number(req.params.id));
+    const b = boardById(req.params.id);
     if (!b) return res.redirect('/admin/boards');
-    if (b.is_default) return res.status(400).send(boardsPage(req, { error: 'The main board cannot be deleted. Make another board the main one first.' }));
-    tx(() => { q('UPDATE threads SET board_id = ? WHERE board_id = ?').run(defaultBoard().id, b.id); q('DELETE FROM boards WHERE id = ?').run(b.id); });
-    audit(req.user.id, 'board_delete', b.id, { name: b.name });
+    const r = dropBoard(req, b);
+    if (r.error) return res.status(400).send(boardsPage(req, { error: r.error }));
     res.redirect('/admin/boards');
   });
 
