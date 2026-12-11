@@ -13,6 +13,17 @@ emoji reactions, comments with @mentions, a slideshow, arrow-key / swipe browsin
 previews you can remove before sending, take pasted pictures, keep the structure of a whole uploaded folder, and send
 big uploads in parts with a progress line, time left and Cancel.
 
+**Photo extras:** small thumbnails and "smaller copy" downloads (made with `sharp`; without it the site shows full-size
+photos), a full-screen viewer (swipe, pinch and double-tap zoom), a timeline by month (using the date inside each
+photo), a family map (opt-in, places rounded to about 1 km; map tiles from OpenStreetMap), iPhone Live Photos (a
+photo + clip with the same name) and Android motion photos, a photo editor (turn, mirror, crop, brightness, contrast,
+color, warmth, filters; the original is kept for "Undo all edits"), video trims (only the chosen part plays; the file
+is unchanged), and "make big photos smaller" before upload. Locations (GPS) are removed from uploaded photos and videos
+by default; an admin can remove them from older files on Photo/Vid & Files. **Event albums** (a photo can be in many),
+**guest links** (a time-limited link to one album or folder for someone without an account; files are cleaned of
+locations first), **photo of the week** (most reactions, stars and comments that week), **Throwback Thursday** on Home,
+**slideshow music** (any audio file on the site) and a **collage maker**.
+
 **Forum:** NEW markers and "jump to new", mark everything read, follow or mute a thread, edit posts and rename threads,
 quote replies, emoji reactions, view counts, sorting and paging, search across titles and posts, and **☑ Select** on a
 board to mark read, follow, mute, pin, lock, move or delete many threads at once. A board can be set so only admins start

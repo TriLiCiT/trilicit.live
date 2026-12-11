@@ -60,8 +60,14 @@ document.querySelectorAll('form[data-upload]').forEach((form) => {
   const cancelBtn = form.querySelector('.up-cancel');
   const maxBytes = (Number(input?.dataset.maxMb) || 500) * 1048576;
   const batching = form.hasAttribute('data-batch');
-  let queue = []; // { file, rel, url }
-  let xhr = null; let cancelled = false;
+  let queue = []; // { file, rel, url, meta }
+  let xhr = null; let cancelled = false; let shrunk = false;
+  // Remember the "make photos smaller" choice for next time.
+  const shrinkBox = form.querySelector('[data-shrink]');
+  if (shrinkBox) {
+    try { shrinkBox.checked = localStorage.getItem('shrinkUploads') === '1'; } catch { /* private mode */ }
+    shrinkBox.addEventListener('change', () => { try { localStorage.setItem('shrinkUploads', shrinkBox.checked ? '1' : '0'); } catch { /* private mode */ } });
+  }
 
   const sync = () => {
     // Keep the real input in step, so the form still works the old way if anything below fails.
@@ -136,6 +142,14 @@ document.querySelectorAll('form[data-upload]').forEach((form) => {
 
     const btn = form.querySelector('button.primary');
     btn.disabled = true; btn.textContent = 'Uploading…';
+    const shrinkBox = form.querySelector('[data-shrink]');
+    if (shrinkBox?.checked && !shrunk) {
+      btn.textContent = 'Making photos smaller…';
+      const again = () => { shrunk = true; sync(); render(); btn.disabled = false; form.requestSubmit(btn); };
+      shrinkAll(queue, status).then(again, again);
+      return;
+    }
+    shrunk = false;
     bar.hidden = false; bar.value = 0;
     if (cancelBtn) cancelBtn.hidden = false;
     if (status) status.hidden = false;
@@ -156,6 +170,7 @@ document.querySelectorAll('form[data-upload]').forEach((form) => {
         fd.set('earlier_public', String(publicBefore));
       }
       if (part.some((q) => q.rel)) fd.set('relpaths', JSON.stringify(part.map((q) => q.rel || q.file.name)));
+      if (part.some((q) => q.meta)) fd.set('clientmeta', JSON.stringify(part.map((q) => q.meta || null)));
       part.forEach((q) => fd.append('files', q.file, q.file.name));
       xhr = new XMLHttpRequest();
       xhr.open('POST', form.action);
@@ -198,6 +213,38 @@ document.querySelectorAll('form[data-upload]').forEach((form) => {
     sendPart(0);
   });
 });
+
+// Makes big photos (JPEG, PNG, WebP; not animations) at most 2560 px before they are sent. The date and place inside
+// the photo would be lost when it is redrawn, so they are read first and sent along (the site still removes the place
+// unless it was asked to keep it for the map).
+const MAX_PX = 2560;
+async function shrinkAll(queue, status) {
+  const { readPhotoInfo } = await import('/static/js/exif.js');
+  const todo = queue.filter((q) => /^image\/(jpeg|png|webp)$/.test(q.file.type) && !q.shrunk);
+  let n = 0;
+  for (const q of todo) {
+    n++;
+    if (status) { status.hidden = false; status.textContent = `Making photos smaller: ${n} of ${todo.length}…`; }
+    try {
+      const bmp = await createImageBitmap(q.file, { imageOrientation: 'from-image' });
+      const scale = Math.min(1, MAX_PX / Math.max(bmp.width, bmp.height));
+      if (scale >= 1 && q.file.size < 2.5 * 1048576) { bmp.close?.(); q.shrunk = true; continue; }
+      const info = q.file.type === 'image/jpeg' ? readPhotoInfo(new Uint8Array(await q.file.slice(0, 256 * 1024).arrayBuffer())) : {};
+      const c = document.createElement('canvas');
+      c.width = Math.round(bmp.width * scale); c.height = Math.round(bmp.height * scale);
+      const g = c.getContext('2d');
+      if (q.file.type !== 'image/png') { g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); }
+      g.drawImage(bmp, 0, 0, c.width, c.height); bmp.close?.();
+      const keepPng = q.file.type === 'image/png' && q.file.size < 3 * 1048576;
+      const blob = await new Promise((ok) => c.toBlob(ok, keepPng ? 'image/png' : 'image/jpeg', 0.88));
+      if (!blob || blob.size >= q.file.size) { q.shrunk = true; continue; }
+      const name = keepPng ? q.file.name : q.file.name.replace(/\.[^.]+$/, '') + '.jpg';
+      q.file = new File([blob], name, { type: blob.type, lastModified: q.file.lastModified });
+      q.meta = { taken: info.taken || '', offset: info.offset || '', lat: info.lat ?? null, lng: info.lng ?? null };
+      q.shrunk = true;
+    } catch { q.shrunk = true; /* leave this one as it is */ }
+  }
+}
 
 // Reaction buttons (photos, files and forum posts): toggle without reloading. "☺＋" shows the rest.
 document.addEventListener('click', (e) => {
@@ -338,13 +385,24 @@ document.querySelectorAll('form.bulk-bar').forEach((bulk) => {
     if (btn?.value === 'caption' && cap && !cap.value.trim() && !confirm('Remove the caption from the selected files?')) e.preventDefault();
   });
   // Zip download of what is picked (private files are left out by the site).
-  bulk.querySelector('[data-bulk-zip]')?.addEventListener('click', () => {
+  bulk.querySelectorAll('[data-bulk-zip]').forEach((btn) => btn.addEventListener('click', () => {
     const p = new URLSearchParams();
     picked().forEach((b) => p.append(b.name, b.value));
     if (!p.toString()) return;
+    if (btn.dataset.bulkZip) p.set('size', btn.dataset.bulkZip);
     if (picked().some((b) => b.dataset.private === '1')) alert('Private (🔒) files are left out of zip downloads.');
     location.href = `/media/zip?${p}`;
+  }));
+  // Collage: the picked photos (2 to 9) go to the collage maker (editor.js).
+  bulk.querySelector('[data-collage]')?.addEventListener('click', async () => {
+    const photos = picked().filter((b) => b.name === 'ids').map((b) => b.closest('[data-sel-item]')?.querySelector('.tile[data-kind=photo]')).filter(Boolean)
+      .map((t) => ({ src: t.dataset.slide, cap: t.dataset.cap || '' }));
+    if (photos.length < 2 || photos.length > 9) { alert(`Pick 2 to 9 photos for a collage (you have ${photos.length} photo${photos.length === 1 ? '' : 's'} picked).`); return; }
+    await window.loadEditor();
+    window.collageMaker({ photos, folderId: new URLSearchParams(location.search).get('folder') || '', albumId: bulk.querySelector('[name=album_id]')?.value || '' });
   });
+  // "Album cover" needs exactly one photo.
+  bulk.addEventListener('submit', (e) => { if (e.submitter?.hasAttribute('data-one') && picked().length !== 1) { e.preventDefault(); alert('Pick just one photo for the cover.'); } }, true);
   refresh();
 });
 

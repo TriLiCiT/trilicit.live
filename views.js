@@ -137,7 +137,7 @@ ${user ? '<script src="/static/js/notify.js" defer></script>' : ''}
 ${body}
 </main>
 <footer class="site-foot">&copy; ${new Date().getFullYear()} TriLiCiT.Live · ${esc(SITE_NAME)}</footer>
-${user ? '<script src="/static/js/app.js" defer></script>' : ''}
+${user ? '<script src="/static/js/app.js" defer></script><script src="/static/js/lightbox.js" defer></script>' : ''}
 </body>
 </html>`;
 }

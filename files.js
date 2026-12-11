@@ -12,6 +12,7 @@ import { esc, when, bytes, avatar, nameTag, fullTime, SITE_NAME } from './views.
 import { richWithMentions } from './mentions.js';
 import * as cf from './cryptofiles.js';
 import { REACTIONS, reactionSummary, toggleReaction, reactionBar } from './reactions.js';
+import { lbAttrs } from './photos.js';
 
 // ---------- zip downloads ----------
 // A plain "stored" zip (photos and videos are already compressed), written straight to the response so a big
@@ -23,12 +24,13 @@ function dosTime(ms) {
   const date = (Math.max(0, d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
   return { time, date };
 }
-async function writeZip(res, entries, isGone) {
+export async function writeZip(res, entries, isGone) {
   const central = [];
   let offset = 0;
   const put = async (buf) => { offset += buf.length; if (!res.write(buf)) await once(res, 'drain'); };
   for (const e of entries) {
     if (isGone()) return;
+    const src = e.getPath ? (await e.getPath()) || e.path : e.path; // a smaller copy is made when it is needed
     const name = Buffer.from(e.name, 'utf8');
     const { time, date } = dosTime(e.at);
     const start = offset;
@@ -38,7 +40,7 @@ async function writeZip(res, entries, isGone) {
     await put(Buffer.concat([head, name]));
     let crc = 0; let size = 0;
     try {
-      for await (const chunk of fs.createReadStream(e.path)) {
+      for await (const chunk of fs.createReadStream(src)) {
         if (isGone()) return;
         crc = zlib.crc32(chunk, crc); size += chunk.length;
         await put(chunk);
@@ -212,10 +214,11 @@ export function mountFiles(app, ctx) {
 
   // Saves the uploaded files into the database and the activity log. Returns the new file ids.
   // folderFor(index) can put each file in its own folder (used when a whole folder is uploaded).
-  function saveFiles(req, { postId = null, caption = '', folderId = null, via = 'files', folderFor = null } = {}) {
+  // photo: { strip, map, extras } for photos.afterUpload. Locations are taken out of files unless asked not to.
+  function saveFiles(req, { postId = null, caption = '', folderId = null, via = 'files', folderFor = null, photo = {} } = {}) {
     const ins = q('INSERT INTO files (stored_name, original_name, mime, kind, size, caption, user_id, post_id, created_at, folder_id, is_private, enc_meta) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)');
     const files = req.files || (req.file ? [req.file] : []);
-    return files.map((f, i) => {
+    const ids = files.map((f, i) => {
       // Browsers send file names as latin1; turn them back into proper text.
       const original = Buffer.from(f.originalname, 'latin1').toString('utf8').replace(/^.*[\\/]/, '').slice(0, 200) || 'file';
       const mime = f.mimetype || 'application/octet-stream';
@@ -224,11 +227,17 @@ export function mountFiles(app, ctx) {
       audit(req.user.id, 'upload', id, { name: original, size: f.size, folder: folderLabel(fid), private: !!f.encrypted, via });
       return id;
     });
+    try { ctx.photos?.afterUpload(ids, photo); } catch (e) { console.error('photo info failed:', e.message); }
+    return ids;
   }
 
   function deleteFileRow(f, userId, via = '') {
+    // The clip behind a Live Photo goes with it.
+    for (const clip of q('SELECT * FROM files WHERE live_of = ?').all(f.id)) deleteFileRow(clip, userId, via || 'live photo');
     q('DELETE FROM files WHERE id = ?').run(f.id);
     fs.rmSync(path.join(UPLOAD_DIR, f.stored_name), { force: true });
+    if (f.original_stored) fs.rmSync(path.join(UPLOAD_DIR, f.original_stored), { force: true });
+    try { ctx.photos?.forget(f); } catch { /* cache only */ }
     cf.revokeFile(f.id);
     audit(userId, 'file_delete', f.id, { name: f.original_name, size: f.size, folder: folderLabel(f.folder_id), private: !!f.is_private, via });
   }
@@ -241,13 +250,15 @@ export function mountFiles(app, ctx) {
   function fileTile(f, { meta = false, select = false, mine = false } = {}) {
     let inner;
     if (f.is_private) inner = `<div class="icon">🔒</div><div class="fname">${esc(f.original_name)}</div>`;
-    else if (f.kind === 'photo') inner = `<img src="${fileUrl(f)}" alt="${esc(f.caption || f.original_name)}" loading="lazy">`;
-    else if (f.kind === 'video') inner = `<video src="${fileUrl(f)}#t=0.5" preload="metadata" muted playsinline></video><span class="badge vid-badge">▶ Video</span>`;
+    else if (f.kind === 'photo') inner = `<img src="${ctx.photos ? ctx.photos.thumbUrl(f) : fileUrl(f)}" alt="${esc(f.caption || f.original_name)}" loading="lazy">`;
+    else if (f.kind === 'video') inner = `<video src="${fileUrl(f)}#t=${Number(f.trim_start) || 0.5}" preload="metadata" muted playsinline></video><span class="badge vid-badge">▶ Video</span>${f.trim_start || f.trim_end ? '<span class="trim-badge" title="Trimmed">✂</span>' : ''}`;
     else if (f.kind === 'audio') inner = `<div class="icon">🎵</div><div class="fname">${esc(f.original_name)}</div>`;
     else inner = `<div class="icon">📄</div><div class="fname">${esc(f.original_name)}</div>`;
     const social = (f.n_reacts || f.n_comments) ? `<span class="social-badge">${f.n_reacts ? `❤️ ${f.n_reacts}` : ''}${f.n_reacts && f.n_comments ? ' ' : ''}${f.n_comments ? `💬 ${f.n_comments}` : ''}</span>` : '';
-    const slide = !f.is_private && (f.kind === 'photo' || f.kind === 'video') ? ` data-slide="${fileUrl(f)}" data-kind="${f.kind}" data-cap="${esc(f.caption || f.original_name)}"` : '';
-    const tile = `<a class="tile tile-${f.kind}${f.is_private ? ' tile-private' : ''}" href="/media/${f.id}" title="${esc(f.original_name)}"${slide}>${inner}${f.is_private && f.kind === 'photo' ? '<span class="badge">🔒 Private</span>' : ''}${f.fav ? '<span class="star-badge" title="In your favorites">★</span>' : ''}${social}</a>`;
+    const slide = !f.is_private && (f.kind === 'photo' || f.kind === 'video') ? ` data-slide="${f.kind === 'photo' && ctx.photos ? ctx.photos.webUrl(f) : fileUrl(f)}" data-kind="${f.kind}" data-cap="${esc(f.caption || f.original_name)}"${f.trim_start || f.trim_end ? ` data-trim="${Number(f.trim_start) || 0},${Number(f.trim_end) || 0}"` : ''}` : '';
+    const lb = ctx.photos ? lbAttrs(ctx.photos, f) : '';
+    const live = !f.is_private && f.kind === 'photo' && (f.live_id || f.motion_at) ? '<span class="live-badge" title="Live photo: press and hold to play">LIVE</span>' : '';
+    const tile = `<a class="tile tile-${f.kind}${f.is_private ? ' tile-private' : ''}" href="/media/${f.id}" data-href="/media/${f.id}" title="${esc(f.original_name)}"${slide} ${lb}>${inner}${live}${f.is_private && f.kind === 'photo' ? '<span class="badge">🔒 Private</span>' : ''}${f.fav ? '<span class="star-badge" title="In your favorites">★</span>' : ''}${social}</a>`;
     if (!meta) return tile;
     const box = select ? `<label class="sel-box" title="Select"><input type="checkbox" name="ids" value="${f.id}" form="bulk-form" data-mine="${mine ? 1 : 0}" data-private="${f.is_private ? 1 : 0}" aria-label="Select ${esc(f.original_name)}"></label>` : '';
     return `<div class="tile-wrap" data-sel-item>${box}${tile}<div class="tile-meta"><span class="who">${nameTag(f.uploader)}</span><span>${fullTime(f.created_at, 'short')}</span></div></div>`;
@@ -257,7 +268,7 @@ export function mountFiles(app, ctx) {
     if (!files.length) return '';
     return `<div class="attach">${files.map((f) => {
       if (f.is_private) return `<a class="file-chip" href="/media/${f.id}">🔒 ${esc(f.original_name)}</a>`;
-      if (f.kind === 'photo') return `<a href="/media/${f.id}"><img src="${fileUrl(f)}" alt="${esc(f.original_name)}" loading="lazy"></a>`;
+      if (f.kind === 'photo') return `<a href="/media/${f.id}" data-href="/media/${f.id}" ${ctx.photos ? lbAttrs(ctx.photos, f) : ''}><img src="${ctx.photos ? ctx.photos.webUrl(f) : fileUrl(f)}" alt="${esc(f.original_name)}" loading="lazy"></a>`;
       if (f.kind === 'video') return `<video src="${fileUrl(f)}" controls preload="metadata" playsinline></video>`;
       if (f.kind === 'audio') return `<div class="audio-row"><span>🎵 ${esc(f.original_name)}</span><audio src="${fileUrl(f)}" controls preload="none"></audio></div>`;
       return `<a class="file-chip" href="${fileUrl(f, true)}">📄 ${esc(f.original_name)} <span class="muted">${bytes(f.size)}</span></a>`;
@@ -277,10 +288,19 @@ export function mountFiles(app, ctx) {
 
   // ---------- serving files ----------
   // Normal files. Only photos, video, audio and PDF ever display in the browser; anything else downloads.
-  app.get('/f/:id/:name?', (req, res) => {
+  app.get('/f/:id/:name?', async (req, res) => {
     const f = q('SELECT * FROM files WHERE id = ?').get(Number(req.params.id));
     if (!f) return res.status(404).send('Not found');
     if (f.is_private) return res.status(403).send('This file is password protected. Open it from Photo/Vid & Files.');
+    // ?size=web: a smaller copy (about 2048 px) for phones and quick downloads.
+    if (req.query.size === 'web' && ctx.photos) {
+      const p = await ctx.photos.sized(f, 'web');
+      if (p) {
+        res.setHeader('Cache-Control', 'private, max-age=604800');
+        res.setHeader('Content-Disposition', `${req.query.dl === '1' ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(`${f.original_name.replace(/\.[^.]+$/, '')} (smaller).jpg`)}`);
+        return res.type('image/jpeg').sendFile(p, (err) => { if (err && !res.headersSent) res.status(404).end(); });
+      }
+    }
     const inline = f.kind !== 'file' || f.mime === 'application/pdf';
     const forceDl = req.query.dl === '1' || !inline;
     res.setHeader('Cache-Control', 'private, max-age=86400');
@@ -355,7 +375,8 @@ export function mountFiles(app, ctx) {
   // Badges and counts for tiles: is it in my favorites, how many reactions and comments.
   const SOCIAL_COLS = (uid) => `EXISTS(SELECT 1 FROM file_favs ff WHERE ff.file_id = f.id AND ff.user_id = ${Number(uid)}) AS fav,
       (SELECT COUNT(*) FROM file_reactions r WHERE r.file_id = f.id) AS n_reacts,
-      (SELECT COUNT(*) FROM file_comments c WHERE c.file_id = f.id) AS n_comments`;
+      (SELECT COUNT(*) FROM file_comments c WHERE c.file_id = f.id) AS n_comments,
+      (SELECT v.id FROM files v WHERE v.live_of = f.id LIMIT 1) AS live_id`;
   // The folder's chosen cover, or else its newest photo.
   const COVER_COL = `COALESCE((SELECT c.id FROM files c WHERE c.id = f.cover_id AND c.kind = 'photo' AND c.is_private = 0),
       (SELECT c.id FROM files c WHERE c.folder_id = f.id AND c.kind = 'photo' AND c.is_private = 0 ORDER BY c.created_at DESC, c.id DESC LIMIT 1)) AS cover`;
@@ -375,11 +396,68 @@ export function mountFiles(app, ctx) {
     return h;
   }
 
+  // Tabs across the top of every photo page.
+  function mediaNav(active) {
+    const tabs = [['files', '/media', '📁 Folders'], ['albums', '/albums', '🎉 Albums'], ['timeline', '/media/timeline', '🗓️ Timeline'], ['map', '/media/map', '🗺️ Map'], ['potw', '/media/potw', '👑 Photo of the week']];
+    return `<nav class="media-nav">${tabs.map(([k, href, label]) => `<a href="${href}" class="${k === active ? 'on' : ''}">${label}</a>`).join('')}</nav>`;
+  }
+
+  // The upload box (Photo/Vid & Files and albums). albumId: also add everything to that album.
+  function uploadFormHtml(req, { cur = null, albumId = 0, show = false, title = 'Upload' } = {}) {
+    return `<form id="upload-form" class="card stack upload-box" method="post" action="/media/upload" enctype="multipart/form-data" data-upload data-batch${show ? '' : ' hidden'}>
+      ${csrfField(req)}
+      <h2>${esc(title)}</h2>
+      ${albumId ? `<input type="hidden" name="album_id" value="${albumId}">` : `<div class="grid-2">
+        <label>Put it in this folder<select name="folder_id">${folderOptions(cur?.id, { skipSystem: true })}</select></label>
+        <label>…or start a new folder (optional)<input name="new_folder" maxlength="60" placeholder="e.g. Thanksgiving 2026"></label>
+      </div>`}
+      <label>Caption (optional)<input name="caption" maxlength="300" placeholder="e.g. Thanksgiving 2026 at Aunt May's"></label>
+      ${albumId ? '' : privateFields()}
+      <fieldset class="up-options"><input type="hidden" name="has_options" value="1">
+        <label class="check"><input type="checkbox" name="strip_location" value="1" checked> 📍 Remove the location from photos and videos <span class="muted small">(recommended: it can show where someone lives)</span></label>
+        <label class="check"><input type="checkbox" name="add_to_map" value="1"> 🗺️ Put them on the family map <span class="muted small">(rounded to about 1 km)</span></label>
+        <label class="check"><input type="checkbox" data-shrink> 📉 Make big photos smaller before uploading <span class="muted small">(faster, uses less space; up to 2560 px)</span></label>
+      </fieldset>
+      ${uploadInput(`Choose photos, videos, audio or files (up to ${MAX_UPLOAD_MB} MB each)`, { folders: !albumId })}
+      <p class="drop-hint">…or drag and drop files anywhere in this box. You can keep adding more before you press Upload. Everyone can see who uploaded what, and when.</p>
+      <div class="row"><button class="btn primary">Upload</button><button type="button" class="btn up-cancel" hidden>Cancel</button></div>
+    </form>`;
+  }
+
+  // The bar that appears in select mode. albumId: the album page's extra choices.
+  function bulkBarHtml(req, here, { albumId = 0, canAlbumManage = false } = {}) {
+    const albums = ctx.albumOptions ? ctx.albumOptions(req) : '';
+    return `<form id="bulk-form" class="bulk-bar" method="post" action="/media/bulk" hidden>
+      ${csrfField(req)}<input type="hidden" name="back" value="${esc(here)}">${albumId ? `<input type="hidden" name="album_id" value="${albumId}">` : ''}
+      <div class="bulk-top"><b class="bulk-count">0 selected</b>
+        <button type="button" class="btn small" data-select-all-btn>Select all</button>
+        <button type="button" class="btn small" data-select-none>Clear</button>
+        <span class="muted small bulk-hint">Tip: hold Shift to select a range.</span>
+        <button type="button" class="btn small bulk-close" data-select-mode aria-label="Stop selecting">✕</button></div>
+      <div class="bulk-actions">
+        ${albumId ? `<button class="btn small" name="action" value="unalbum">➖ Take out of album</button>${canAlbumManage ? '<button class="btn small" name="action" value="cover" data-one>🖼 Album cover</button>' : ''}` : `<span class="row"><span class="muted small bulk-move-label">Move to</span><select name="folder_id" aria-label="Move to folder">${folderOptions(null, { blank: 'Unsorted (no folder)' })}</select><button class="btn small" name="action" value="move">📂 Move here</button></span>
+        ${albums ? `<span class="row"><select name="to_album" aria-label="Add to album">${albums}</select><button class="btn small" name="action" value="album">➕ Add to album</button></span>` : ''}`}
+        <button type="button" class="btn small" data-bulk-zip>⬇ Zip</button>
+        <button type="button" class="btn small" data-bulk-zip="web" title="Photos as smaller copies: much quicker to download">⬇ Zip (smaller)</button>
+        <button type="button" class="btn small" data-collage>🧩 Collage</button>
+        <button class="btn small" name="action" value="fav">★ Star</button>
+        <button class="btn small" name="action" value="unfav">☆ Unstar</button>
+        ${albumId ? '' : `<span class="row"><input name="caption" maxlength="300" placeholder="New caption for the selected files" aria-label="New caption" class="bulk-caption"><button class="btn small" name="action" value="caption">✎ Set caption</button></span>
+        <button class="btn small" name="action" value="unlocate" title="Takes the GPS location out of the files">📍 Remove location</button>
+        <button class="btn small danger" name="action" value="delete" data-bulk-delete>🗑 Delete</button>`}
+      </div>
+      <p class="muted small bulk-mine" hidden></p>
+    </form>`;
+  }
+
   function okNote(req) {
     const k = String(req.query.ok || '');
     if (k === 'moved' && !req.query.n) return '<p class="ok">Moved.</p>';
     if (k === 'folder') return '<p class="ok">Folder saved.</p>';
     if (k === 'cover') return '<p class="ok">Folder cover set.</p>';
+    if (k === 'sweep') return '<p class="ok">Removing the location from every photo and video on the site. It runs in the background and is done in a few minutes.</p>';
+    if (k === 'albumed') return `<p class="ok">Added ${Math.max(0, Number(req.query.n) || 0)} to the album. <a href="/albums/${Number(req.query.album) || ''}">Open it</a></p>`;
+    if (k === 'unlocated') return `<p class="ok">Removed the location from ${Math.max(0, Number(req.query.n) || 0)} file${Number(req.query.n) === 1 ? '' : 's'}.${Number(req.query.s) ? ` <span class="muted">${Number(req.query.s)} skipped: not yours.</span>` : ''}</p>`;
     if (!DONE[k]) return '';
     const n = Math.max(0, Number(req.query.n) || 0); const s = Math.max(0, Number(req.query.s) || 0);
     return `<p class="ok">${DONE[k]} ${n} item${n === 1 ? '' : 's'}.${s ? ` <span class="muted">${s} skipped: you can only change things you uploaded or folders you made.</span>` : ''}</p>`;
@@ -388,8 +466,14 @@ export function mountFiles(app, ctx) {
   app.get('/media', (req, res) => {
     try { ctx.onFilesViewed?.(req.user); } catch (e) { console.error('files alert clear failed:', e.message); }
     const folderId = Number(req.query.folder) || 0;
+    if (folderId && !getFolder(folderId)) return res.redirect('/media?e=gone');
+    res.send(mediaPage(req));
+  });
+  ctx.folderPageWithLink = (req, folder, link) => { req.query = { folder: String(folder.id) }; return mediaPage(req, { newLink: link }); };
+
+  function mediaPage(req, { newLink = '' } = {}) {
+    const folderId = Number(req.query.folder) || 0;
     const cur = folderId ? getFolder(folderId) : null;
-    if (folderId && !cur) return res.redirect('/media?e=gone');
     const text = String(req.query.q || '').trim().slice(0, 80);
     const kind = KINDS.some(([k]) => k === req.query.kind) ? req.query.kind : '';
     const all = req.query.all === '1' || kind === 'fav';
@@ -402,11 +486,12 @@ export function mountFiles(app, ctx) {
 
     const tree = new Map(folderTree().map((f) => [f.id, f]));
     const subfolders = browsing ? q(`SELECT f.*,
-        (SELECT COUNT(*) FROM files x WHERE x.folder_id = f.id) AS n_files,
+        (SELECT COUNT(*) FROM files x WHERE x.folder_id = f.id AND x.live_of IS NULL) AS n_files,
         (SELECT COUNT(*) FROM folders y WHERE y.parent_id = f.id) AS n_dirs, ${COVER_COL}
         FROM folders f WHERE COALESCE(f.parent_id, 0) = ? ORDER BY (f.kind != ''), ${FOLDER_SORTS[fsort]}`).all(cur ? cur.id : 0) : [];
 
     const where = []; const args = [];
+    where.push('f.live_of IS NULL'); // the clip behind a Live Photo shows with its photo, not on its own
     if (browsing) { where.push('f.folder_id IS ?'); args.push(cur ? cur.id : null); }
     else if (cur) { // searching inside a folder looks inside its subfolders too
       const ids = [...tree.values()].filter((f) => f.id === cur.id || f.path.startsWith(`${tree.get(cur.id)?.path} / `)).map((f) => f.id);
@@ -458,25 +543,14 @@ export function mountFiles(app, ctx) {
     const showUpload = (empty && browsing) || req.query.upload === '1';
     const here = `/media${qs({ ...state, p: pageNo > 1 ? pageNo : '' })}`;
     const selectable = files.length > 0 || subfolders.some((f) => canEditFolder(req, f) && !f.kind);
-    res.send(page(req, {
+    return page(req, {
       title: cur ? cur.name : 'Photo/Vid & Files', active: 'media', body: `
+    ${mediaNav('files')}
     <div class="page-head"><div><h1>${cur ? `${folderIcon(cur)} ${esc(cur.name)}` : 'Photo/Vid &amp; Files'}</h1>${cur?.description ? `<p class="muted folder-about">${esc(cur.description)}</p>` : ''}</div>
       <span class="row"><span class="muted">${total.n} item${total.n === 1 ? '' : 's'} on the site · ${bytes(total.s)} used</span><button type="button" class="btn primary" data-toggle="#upload-form">⬆ Upload${cur ? ' here' : ''}</button></span></div>
     ${crumbs(cur, !browsing ? (text ? `Search: ${text}` : kind === 'fav' ? 'My favorites' : 'Everything') : '')}
     ${err}${ok}
-    <form id="upload-form" class="card stack upload-box" method="post" action="/media/upload" enctype="multipart/form-data" data-upload data-batch${showUpload ? '' : ' hidden'}>
-      ${csrfField(req)}
-      <h2>Upload</h2>
-      <div class="grid-2">
-        <label>Put it in this folder<select name="folder_id">${folderOptions(cur?.id, { skipSystem: true })}</select></label>
-        <label>…or start a new folder (optional)<input name="new_folder" maxlength="60" placeholder="e.g. Thanksgiving 2026"></label>
-      </div>
-      <label>Caption (optional)<input name="caption" maxlength="300" placeholder="e.g. Thanksgiving 2026 at Aunt May's"></label>
-      ${privateFields()}
-      ${uploadInput(`Choose photos, videos, audio or files (up to ${MAX_UPLOAD_MB} MB each)`, { folders: true })}
-      <p class="drop-hint">…or drag and drop files anywhere in this box. You can keep adding more before you press Upload. Everyone can see who uploaded what, and when.</p>
-      <div class="row"><button class="btn primary">Upload</button><button type="button" class="btn up-cancel" hidden>Cancel</button></div>
-    </form>
+    ${uploadFormHtml(req, { cur, show: showUpload })}
 
     <div class="files-bar">
       <form class="row search" method="get" action="/media">
@@ -503,23 +577,7 @@ export function mountFiles(app, ctx) {
     ${empty ? `<p class="muted center">${text ? 'Nothing matches that search.' : kind === 'fav' ? 'No favorites yet. Open a photo and press ☆ Favorite, or select some and press ★ Star.' : 'Nothing here yet. Upload something above, or make a new folder.'}</p>` : ''}
     ${pager}
 
-    <form id="bulk-form" class="bulk-bar" method="post" action="/media/bulk" hidden>
-      ${csrfField(req)}<input type="hidden" name="back" value="${esc(here)}">
-      <div class="bulk-top"><b class="bulk-count">0 selected</b>
-        <button type="button" class="btn small" data-select-all-btn>Select all</button>
-        <button type="button" class="btn small" data-select-none>Clear</button>
-        <span class="muted small bulk-hint">Tip: hold Shift to select a range.</span>
-        <button type="button" class="btn small bulk-close" data-select-mode aria-label="Stop selecting">✕</button></div>
-      <div class="bulk-actions">
-        <span class="row"><span class="muted small bulk-move-label">Move to</span><select name="folder_id" aria-label="Move to folder">${folderOptions(null, { blank: 'Unsorted (no folder)' })}</select><button class="btn small" name="action" value="move">📂 Move here</button></span>
-        <button type="button" class="btn small" data-bulk-zip>⬇ Download (.zip)</button>
-        <button class="btn small" name="action" value="fav">★ Star</button>
-        <button class="btn small" name="action" value="unfav">☆ Unstar</button>
-        <span class="row"><input name="caption" maxlength="300" placeholder="New caption for the selected files" aria-label="New caption" class="bulk-caption"><button class="btn small" name="action" value="caption">✎ Set caption</button></span>
-        <button class="btn small danger" name="action" value="delete" data-bulk-delete>🗑 Delete</button>
-      </div>
-      <p class="muted small bulk-mine" hidden></p>
-    </form>
+    ${bulkBarHtml(req, here)}
 
     <section class="card folder-tools">
       <h2>Folders</h2>
@@ -529,12 +587,17 @@ export function mountFiles(app, ctx) {
         <input name="name" required maxlength="60" placeholder="${cur ? `New folder inside ${esc(cur.name)}` : 'New folder name'}">
         <button class="btn small">Create folder</button>
       </form>
-      ${cur ? `<div class="row folder-actions"><a class="btn small" href="/media/folders/${cur.id}/zip" data-zip-link>⬇ Download this folder (.zip)</a>${canManage && !cur.kind ? '<button type="button" class="btn small" data-toggle="#folder-settings">⚙ Folder settings</button>' : ''}</div>` : ''}
+      ${cur ? `<div class="row folder-actions"><a class="btn small" href="/media/folders/${cur.id}/zip" data-zip-link>⬇ Download this folder (.zip)</a><a class="btn small" href="/media/folders/${cur.id}/zip?size=web" data-zip-link title="Photos as smaller copies">⬇ Smaller copies (.zip)</a>${canManage ? '<button type="button" class="btn small" data-toggle="#share-panel">🔗 Share with a guest</button>' : ''}${canManage && !cur.kind ? '<button type="button" class="btn small" data-toggle="#folder-settings">⚙ Folder settings</button>' : ''}</div>` : ''}
+      ${canManage && cur && ctx.sharePanel ? ctx.sharePanel(req, 'folder', cur.id, newLink) : ''}
       ${canManage && cur && !cur.kind ? folderSettings(req, cur) : ''}
     </section>
+    ${req.user.is_admin === 1 && !cur ? `<section class="card admin-tools"><h2>Admin: locations</h2>
+      ${ctx.sweepStatus?.() ? `<p class="muted">Removing locations… ${ctx.sweepStatus().done} of ${ctx.sweepStatus().total} done.</p>` : `<p class="muted small">New uploads have their location removed unless the uploader unticks it. Photos and videos uploaded before that may still have it inside. ${q("SELECT COUNT(*) AS n FROM files WHERE is_private = 0 AND loc_clean = 0 AND kind IN ('photo','video')").get().n} not checked yet.</p>
+      <form method="post" action="/admin/media/unlocate-all" data-confirm="Remove the GPS location from every photo and video on the site? The pictures themselves do not change. Photos already on the family map stay there.">${csrfField(req)}<button class="btn small">📍 Remove the location from every photo and video</button></form>`}
+    </section>` : ''}
     <script src="/static/js/media.js" defer></script>`,
-    }));
-  });
+    });
+  }
 
   function folderSettings(req, cur) {
     const inside = subtreeIds(cur.id);
@@ -559,7 +622,7 @@ export function mountFiles(app, ctx) {
 
   // ---------- picking several things at once ----------
   const idList = (v) => [...new Set([].concat(v ?? []).map(Number).filter((n) => Number.isInteger(n) && n > 0))].slice(0, 500);
-  const safeBack = (s) => (/^\/media(?:[?#]|$)/.test(String(s || '')) ? String(s) : '/media');
+  const safeBack = (s) => (/^\/(media(\/\d+)?|albums\/\d+)(?:[?#]|$)/.test(String(s || '')) ? String(s) : '/media');
   const withNote = (back, o) => { const u = new URL(back, 'http://x'); for (const k of ['ok', 'n', 's', 'e']) u.searchParams.delete(k); for (const [k, v] of Object.entries(o)) if (v) u.searchParams.set(k, String(v)); return u.pathname + u.search; };
 
   // Moves a folder (and everything in it) under another one. Returns a PROBLEMS key, or '' when it worked.
@@ -618,7 +681,7 @@ export function mountFiles(app, ctx) {
         tx(() => {
           for (const f of mineFiles) {
             if ((f.folder_id || null) === to) { done++; continue; }
-            q('UPDATE files SET folder_id = ? WHERE id = ?').run(to, f.id);
+            q('UPDATE files SET folder_id = ? WHERE id = ? OR live_of = ?').run(to, f.id, f.id);
             audit(req.user.id, 'file_move', f.id, { name: f.original_name, from: folderLabel(f.folder_id), to: folderLabel(to) });
             done++;
           }
@@ -639,6 +702,20 @@ export function mountFiles(app, ctx) {
         tx(() => { for (const f of files) { if (action === 'fav') st.run(req.user.id, f.id, now()); else st.run(req.user.id, f.id); done++; } });
         return res.redirect(withNote(back, { ok: action === 'fav' ? 'faved' : 'unfaved', n: done, s: folders.length }));
       }
+      case 'album': {
+        const a = ctx.albumForUpload?.(req, Number(req.body.to_album));
+        if (!a) return res.redirect(withNote(back, { e: 'nothing' }));
+        const n = ctx.addToAlbum(req, a, files.map((f) => f.id));
+        return res.redirect(withNote(back, { ok: 'albumed', n, album: a.id }));
+      }
+      case 'unalbum': case 'cover': {
+        const n = ctx.albumBulk?.(req, Number(req.body.album_id), action, files.map((f) => f.id)) || 0;
+        return res.redirect(`/albums/${Number(req.body.album_id)}?ok=${action === 'cover' ? 'cover' : 'removed'}&n=${n}`);
+      }
+      case 'unlocate': {
+        for (const f of mineFiles) { ctx.photos?.stripLocation(f); q('UPDATE files SET lat = NULL, lng = NULL WHERE id = ?').run(f.id); done++; }
+        return res.redirect(withNote(back, { ok: 'unlocated', n: done, s: files.length - mineFiles.length }));
+      }
       case 'caption': {
         const caption = String(req.body.caption || '').trim().slice(0, 300);
         tx(() => { for (const f of mineFiles) { q('UPDATE files SET caption = ? WHERE id = ?').run(caption, f.id); done++; } });
@@ -650,15 +727,20 @@ export function mountFiles(app, ctx) {
 
   // ---------- zip downloads: picked files, or a whole folder ----------
   const zipSafe = (s) => String(s || 'file').replace(/[\u0000-\u001f\u007f\\/:*?"<>|]/g, '_').replace(/^\.+/, '_').slice(0, 180) || 'file';
-  function zipEntries(fileRows, folderIds) {
+  // small: photos go in as smaller copies (made when needed), which is much quicker on a phone.
+  function zipEntries(fileRows, folderIds, { small = false } = {}) {
     const entries = []; const used = new Set(); let skippedPrivate = 0;
     const add = (f, dir) => {
       if (f.is_private) { skippedPrivate++; return; }
       const base = zipSafe(f.original_name); const dot = base.lastIndexOf('.');
       let name = dir ? `${dir}/${base}` : base; let n = 2;
       while (used.has(name.toLowerCase())) name = `${dir ? `${dir}/` : ''}${dot > 0 ? `${base.slice(0, dot)} (${n})${base.slice(dot)}` : `${base} (${n})`}`, n++;
+      if (small && ctx.photos?.canResize(f)) name = name.replace(/\.[^./]+$/, '') + '.jpg';
+      while (used.has(name.toLowerCase())) name = name.replace(/(\.[^./]+)?$/, (ext) => ` (${n++})${ext || ''}`);
       used.add(name.toLowerCase());
-      entries.push({ name, path: path.join(UPLOAD_DIR, f.stored_name), at: f.created_at, size: f.size });
+      const e = { name, path: path.join(UPLOAD_DIR, f.stored_name), at: f.taken_at || f.created_at, size: f.size };
+      if (small && ctx.photos?.canResize(f)) { e.getPath = () => ctx.photos.sized(f, 'web'); e.size = Math.min(f.size, 1.5 * 1024 * 1024); }
+      entries.push(e);
     };
     for (const f of fileRows) add(f, '');
     for (const fid of folderIds) {
@@ -683,22 +765,31 @@ export function mountFiles(app, ctx) {
     let gone = false; res.on('close', () => { gone = true; });
     writeZip(res, entries, () => gone).catch((e) => { console.error('zip failed:', e.message); res.destroy(); });
   }
+  // Picked files also bring the clip behind a Live Photo.
+  const withClips = (rows) => { const ids = new Set(rows.map((f) => f.id)); return [...rows, ...rows.flatMap((f) => q('SELECT * FROM files WHERE live_of = ?').all(f.id)).filter((c) => !ids.has(c.id))]; };
   app.get('/media/zip', (req, res) => {
     const ids = idList(req.query.ids); const fids = idList(req.query.fids);
     const files = ids.length ? q(`SELECT * FROM files WHERE id IN (${ids.map(() => '?').join(',')}) ORDER BY created_at, id`).all(...ids) : [];
     const stamp = new Date().toISOString().slice(0, 10);
-    sendZip(req, res, zipEntries(files, fids), `${SITE_ZIP_NAME} ${stamp}.zip`);
+    const small = req.query.size === 'web';
+    sendZip(req, res, zipEntries(withClips(files), fids, { small }), `${SITE_ZIP_NAME} ${stamp}${small ? ' (smaller)' : ''}.zip`);
   });
   app.get('/media/folders/:id(\\d+)/zip', (req, res) => {
     const f = getFolder(req.params.id);
     if (!f) return res.redirect('/media?e=gone');
-    sendZip(req, res, zipEntries([], [f.id]), `${zipSafe(f.name)}.zip`);
+    const small = req.query.size === 'web';
+    sendZip(req, res, zipEntries([], [f.id], { small }), `${zipSafe(f.name)}${small ? ' (smaller)' : ''}.zip`);
   });
+  // For albums and guest links.
+  function sendZipOf(req, res, files, name, { small = false } = {}) {
+    sendZip(req, res, zipEntries(withClips(files), [], { small }), `${zipSafe(name.replace(/\.zip$/, ''))}${small ? ' (smaller)' : ''}.zip`);
+  }
 
   app.post('/media/upload', withPrivateUpload('files'), (req, res) => {
     const files = req.files || [];
-    const done = (id) => res.redirect(id ? `/media?folder=${id}` : '/media');
-    let folderId = Number(req.body.folder_id) || null;
+    const album = ctx.albumForUpload?.(req, Number(req.body.album_id) || 0) || null;
+    const done = (id) => res.redirect(album ? `/albums/${album.id}` : id ? `/media?folder=${id}` : '/media');
+    let folderId = album ? ctx.albumFolder(album, req.user.id) : Number(req.body.folder_id) || null;
     if (folderId && !getFolder(folderId)) folderId = null;
     const nf = cleanFolderName(req.body.new_folder);
     const drop = () => files.forEach((f) => fs.rmSync(f.path, { force: true }));
@@ -733,7 +824,11 @@ export function mountFiles(app, ctx) {
         return res.status(400).send(PROBLEMS[e.message] || 'Those folders could not be made.');
       }
     }
-    const ids = saveFiles(req, { caption: String(req.body.caption || '').trim().slice(0, 300), folderId, folderFor, via: 'files' });
+    let extras = [];
+    try { extras = JSON.parse(String(req.body.clientmeta || '[]')); } catch { extras = []; }
+    const photo = { strip: req.body.has_options === '1' ? req.body.strip_location === '1' : true, map: req.body.add_to_map === '1', extras: Array.isArray(extras) ? extras : [] };
+    const ids = saveFiles(req, { caption: String(req.body.caption || '').trim().slice(0, 300), folderId, folderFor, via: album ? 'album' : 'files', photo });
+    if (album) ctx.addToAlbum(req, album, ids);
     // Big uploads come in several parts (batch=more on all but the last). Only the last part tells people,
     // so a 200-photo upload is one alert. Never with file names, and private files are not announced at all.
     const publicCount = ids.length ? q(`SELECT COUNT(*) AS n FROM files WHERE is_private = 0 AND id IN (${ids.map(() => '?').join(',')})`).get(...ids).n : 0;
@@ -806,7 +901,9 @@ export function mountFiles(app, ctx) {
   });
 
   // ---------- one file ----------
-  const loadFile = (id) => q(`SELECT f.*, u.display_name AS uploader, u.id AS uploader_id FROM files f JOIN users u ON u.id = f.user_id WHERE f.id = ?`).get(Number(id));
+  const loadFile = (id) => q(`SELECT f.*, u.display_name AS uploader, u.id AS uploader_id, (SELECT v.id FROM files v WHERE v.live_of = f.id LIMIT 1) AS live_id
+                               FROM files f JOIN users u ON u.id = f.user_id WHERE f.id = ?`).get(Number(id));
+  const fmtSec = (s) => { s = Math.round(Number(s) || 0); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
   const isFav = (uid, fid) => !!q('SELECT 1 FROM file_favs WHERE user_id = ? AND file_id = ?').get(uid, fid);
 
   function commentsHtml(req, f) {
@@ -845,8 +942,11 @@ export function mountFiles(app, ctx) {
           <label>Password<input type="password" name="password" required autocomplete="off" autofocus></label>
           <button class="btn primary">Unlock</button></form>
         <p class="muted small">${owner ? 'You set this password.' : `${esc(f.uploader)} chose the password: ask them for it.`} Nobody can reset it, not even the admin.</p></div>`;
-    } else if (f.kind === 'photo') viewer = `<a href="${src()}" target="_blank" rel="noopener" title="Open full size"><img src="${src()}" alt="${esc(f.caption || f.original_name)}"></a>`;
-    else if (f.kind === 'video') viewer = `<video src="${src()}" controls playsinline preload="metadata"></video>`;
+    } else if (f.kind === 'photo') {
+      const shown = f.is_private ? src() : (ctx.photos ? ctx.photos.webUrl(f) : src());
+      const clip = f.is_private ? '' : f.live_id ? `/f/${f.live_id}` : f.motion_at ? `/m/${f.id}` : '';
+      viewer = `<div class="photo-stage"><a href="${src()}" target="_blank" rel="noopener" title="Open full size"><img src="${shown}" alt="${esc(f.caption || f.original_name)}" id="main-photo"></a>${clip ? `<video class="live-clip" src="${clip}" playsinline muted preload="none" hidden></video><button type="button" class="live-btn" data-live-play title="Press and hold to play">◉ LIVE</button>` : ''}</div>`;
+    } else if (f.kind === 'video') viewer = `<video src="${src()}" controls playsinline preload="metadata" id="main-video"${f.trim_start || f.trim_end ? ` data-trim="${Number(f.trim_start) || 0},${Number(f.trim_end) || 0}"` : ''}></video>`;
     else if (f.kind === 'audio') viewer = `<div class="icon big">🎵</div><audio src="${src()}" controls></audio>`;
     else if (f.mime === 'application/pdf' && !f.is_private) viewer = `<div class="icon big">📄</div><p>${esc(f.original_name)}</p><p><a class="btn small" href="${src()}" target="_blank" rel="noopener">Open the PDF</a></p>`;
     else viewer = `<div class="icon big">📄</div><p>${esc(f.original_name)}</p>`;
@@ -869,13 +969,21 @@ export function mountFiles(app, ctx) {
         </div>
         <dl class="facts">
           <dt>Uploaded by</dt><dd><a href="/family/${f.uploader_id}">${avatar(f.uploader, 'sm')} ${nameTag(f.uploader)}</a></dd>
+          ${f.taken_at ? `<dt>Taken</dt><dd>${fullTime(f.taken_at)}</dd>` : ''}
           <dt>Uploaded</dt><dd>${fullTime(f.created_at)} <span class="muted">(${when(f.created_at)})</span></dd>
+          ${f.lat != null ? '<dt>Place</dt><dd><a href="/media/map">🗺️ On the family map</a></dd>' : ''}
+          ${f.trim_start || f.trim_end ? `<dt>Trimmed</dt><dd>Plays ${fmtSec(f.trim_start || 0)} to ${f.trim_end ? fmtSec(f.trim_end) : 'the end'} <span class="muted">(the full video is still there to download)</span></dd>` : ''}
+          ${f.edited_at && f.original_stored ? '<dt>Edited</dt><dd>Yes <span class="muted">(the original is kept)</span></dd>' : ''}
           <dt>Folder</dt><dd>${cur ? `<a href="/media?folder=${cur.id}">${esc(folderLabel(cur.id))}</a>` : '<a href="/media">Unsorted</a>'}</dd>
           <dt>File</dt><dd>${esc(f.original_name)} · ${bytes(f.size)} · <span class="muted">${esc(f.mime)}</span><span class="muted" data-dims></span></dd>
           <dt>Access</dt><dd>${f.is_private ? '🔒 Password protected' : 'Anyone in the family'}</dd>
           ${post ? `<dt>From</dt><dd><a href="/forum/${post.thread_id}">a forum post</a></dd>` : ''}
         </dl>
-        ${locked ? '' : `<div class="row"><a class="btn" href="${src(true)}">⬇ Download</a>
+        ${locked ? '' : `<div class="row"><a class="btn" href="${src(true)}">⬇ ${f.kind === 'photo' && !f.is_private && ctx.photos?.canResize(f) ? `Original (${bytes(f.size)})` : 'Download'}</a>
+          ${f.kind === 'photo' && !f.is_private && ctx.photos?.canResize(f) ? `<a class="btn" href="/f/${f.id}?size=web&amp;dl=1">⬇ Smaller copy</a>` : ''}
+          ${mine && f.kind === 'photo' && !f.is_private && /^image\/(jpeg|png|webp)$/.test(f.mime) ? `<button type="button" class="btn" data-photo-editor="/f/${f.id}" data-save="/media/${f.id}/edited" data-mime="${esc(f.mime)}">🎨 Edit photo</button>` : ''}
+          ${mine && f.original_stored ? `<form method="post" action="/media/${f.id}/revert" data-confirm="Undo every edit and go back to the original photo?">${csrfField(req)}<button class="btn">↺ Undo all edits</button></form>` : ''}
+          ${mine && f.kind === 'video' && !f.is_private ? '<button type="button" class="btn" data-toggle="#trim-panel">✂️ Trim</button>' : ''}
           ${f.is_private ? `<form method="post" action="/media/${f.id}/lock">${csrfField(req)}<button class="btn">Lock it again</button></form>` : ''}
           ${canCover ? `<form method="post" action="/media/${f.id}/cover">${csrfField(req)}<button class="btn"${cur.cover_id === f.id ? ' disabled' : ''}>${cur.cover_id === f.id ? '🖼 This is the folder cover' : '🖼 Use as folder cover'}</button></form>` : ''}
           ${mine ? `<form method="post" action="/media/${f.id}/delete" data-confirm="Delete this for everyone?${f.is_private ? ' A private file cannot be recovered.' : ''}">${csrfField(req)}<button class="btn danger">Delete</button></form>` : ''}</div>`}
@@ -887,6 +995,20 @@ export function mountFiles(app, ctx) {
             <div><button class="btn small primary">Save</button></div></form></details>
           <details class="manage"><summary class="btn small">📂 Move to another folder</summary>
           <form method="post" action="/media/${f.id}/move" class="row menu inline">${csrfField(req)}<select name="folder_id">${folderOptions(f.folder_id)}</select><button class="btn small">Move</button></form></details>` : ''}
+        ${mine && f.kind === 'video' && !f.is_private ? `<form id="trim-panel" method="post" action="/media/${f.id}/trim" class="stack trim-panel" hidden data-trim-editor>${csrfField(req)}
+          <p class="muted small">Pick the part to keep. Only that part plays on the site (and in slideshows); the full video stays downloadable.</p>
+          <div class="trim-row"><label>Start <output data-out="start">0:00</output><input type="range" name="start" min="0" step="0.1" value="${Number(f.trim_start) || 0}"></label>
+          <button type="button" class="btn small" data-trim-set="start">Start at current spot</button></div>
+          <div class="trim-row"><label>End <output data-out="end">end</output><input type="range" name="end" min="0" step="0.1" value="${Number(f.trim_end) || 0}"></label>
+          <button type="button" class="btn small" data-trim-set="end">End at current spot</button></div>
+          <div class="row"><button type="button" class="btn small" data-trim-preview>▶ Preview</button><button class="btn small primary">Save trim</button>${f.trim_start || f.trim_end ? '<button class="btn small" name="clear" value="1">Play the whole video again</button>' : ''}</div>
+        </form>` : ''}
+        ${!f.is_private && ['photo', 'video'].includes(f.kind) ? `<div class="row file-more">
+          ${ctx.albumOptions && ctx.albumOptions(req) ? `<form method="post" action="/media/bulk" class="row">${csrfField(req)}<input type="hidden" name="back" value="/media/${f.id}"><input type="hidden" name="ids" value="${f.id}"><select name="to_album" aria-label="Album">${ctx.albumOptions(req)}</select><button class="btn small" name="action" value="album">➕ Add to album</button></form>` : ''}
+          ${mine ? (f.lat != null ? `<form method="post" action="/media/${f.id}/map">${csrfField(req)}<button class="btn small" title="Take it off the family map">🗺️ Take off the map</button></form>` : !f.loc_clean ? `<form method="post" action="/media/${f.id}/map">${csrfField(req)}<input type="hidden" name="on" value="1"><button class="btn small" title="Uses the location inside the file, rounded to about 1 km">🗺️ Put on the map</button></form>` : '') : ''}
+          ${mine && !f.loc_clean ? `<form method="post" action="/media/${f.id}/unlocate" data-confirm="Remove the GPS location from inside this file? The picture itself does not change.">${csrfField(req)}<button class="btn small">📍 Remove location from the file</button></form>` : ''}
+          ${req.user.is_admin === 1 ? `<form method="post" action="/media/${f.id}/potw">${csrfField(req)}<button class="btn small" title="Choose this as this week's photo of the week">👑 Photo of the week</button></form>` : ''}
+        </div>` : ''}
         ${f.is_private && owner ? `<details class="manage"><summary class="btn small">Change this file's password</summary>
           <form method="post" action="/media/${f.id}/password" class="stack menu inline">${csrfField(req)}
             <label>Current password<input type="password" name="current" required autocomplete="off"></label>
@@ -903,7 +1025,12 @@ export function mountFiles(app, ctx) {
   app.get('/media/:id(\\d+)', (req, res) => {
     const f = loadFile(req.params.id);
     if (!f) return res.status(404).send(page(req, { title: 'Not found', body: '<p>That file is gone. <a href="/media">Back</a></p>' }));
-    const ok = { pw: 'Password changed. Anyone who had it open will need to type the new one.', saved: 'Saved.', cover: 'This is now the folder cover.', moved: 'Moved.' }[req.query.ok] || '';
+    const ok = {
+      pw: 'Password changed. Anyone who had it open will need to type the new one.', saved: 'Saved.', cover: 'This is now the folder cover.', moved: 'Moved.',
+      edited: 'Edit saved. “Undo all edits” brings the original back.', reverted: 'Back to the original.', trimmed: 'Trim saved.', shorttrim: 'That trim is too short: keep at least half a second.',
+      mapped: 'It is on the family map now (rounded to about 1 km).', unmapped: 'Taken off the family map.', noloc: 'This file has no location inside it (or it was already removed), so it cannot go on the map.',
+      unlocated: 'The location is out of the file.', potw: 'Chosen as this week’s photo of the week.', albumed: 'Added to the album.',
+    }[req.query.ok] || '';
     try { ctx.onFileViewed?.(req.user, f.id); } catch (e) { console.error('file alert clear failed:', e.message); }
     res.send(filePage(req, f, f.is_private ? cf.granted(req.user.id, f.id) : null, { ok }));
   });
@@ -1113,5 +1240,8 @@ export function mountFiles(app, ctx) {
     res.send(`﻿${lines.join('\r\n')}\r\n`);
   });
 
-  return { withUpload, withPrivateUpload, withChatUpload, saveFiles, deleteFileRow, fileUrl, privUrl, fileTile, attachmentsHtml, uploadInput, systemFolder, kindOf, folderOptions, getFolder, folderLabel };
+  return {
+    withUpload, withPrivateUpload, withChatUpload, saveFiles, deleteFileRow, fileUrl, privUrl, fileTile, attachmentsHtml, uploadInput, systemFolder, kindOf, folderOptions, getFolder, folderLabel,
+    SOCIAL_COLS, uploadFormHtml, bulkBarHtml, mediaNav, canEditFolder, ensureFolder, sendZipOf,
+  };
 }

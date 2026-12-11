@@ -23,6 +23,8 @@ import { createBeat, mountBeat } from './beat.js';
 import * as cf from './cryptofiles.js';
 import { landingPage, ROBOTS_TXT, LLMS_TXT, SITEMAP_XML } from './public-pages.js';
 import { mountLearn } from './learn.js';
+import { createPhotos, mountPhotos } from './photos.js';
+import { mountAlbums, mountGuest } from './albums.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
@@ -150,10 +152,11 @@ app.use((req, res, next) => {
   res.setHeader('Referrer-Policy', 'same-origin');
   res.setHeader('X-Robots-Tag', 'noindex, nofollow');
   res.setHeader('Content-Security-Policy',
-    "default-src 'self'; img-src 'self' data: blob: https://*.giphy.com https://media.tenor.com https://c.tenor.com; media-src 'self' blob:; connect-src 'self' https://api.giphy.com; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; frame-src https://discord.com");
+    "default-src 'self'; img-src 'self' data: blob: https://*.giphy.com https://media.tenor.com https://c.tenor.com https://tile.openstreetmap.org; media-src 'self' blob:; connect-src 'self' https://api.giphy.com; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; frame-src https://discord.com");
   next();
 });
 
+app.use('/static/vendor/leaflet', express.static(path.join(here, 'node_modules', 'leaflet', 'dist'), { maxAge: '7d' }));
 app.use('/static', express.static(path.join(here, 'public'), { maxAge: '1h' }));
 // Public command-line guides synced from GitHub (learn.js). Mounted before the body parsers and the sign-in gate.
 mountLearn(app, { dataDir: DATA_DIR });
@@ -346,6 +349,11 @@ app.get('/', (req, res, next) => {
   res.setHeader('Cache-Control', 'no-cache');
   res.send(landingPage({ discordId: DISCORD_ID }));
 });
+
+// ---------- guest links (/s/...): one album or folder for someone without an account (albums.js) ----------
+// The routes are added further down, once the photo code is ready; this keeps them in front of the sign-in check.
+const guestRoutes = express.Router();
+app.use(guestRoutes);
 
 // ---------- everything below needs a signed-in member ----------
 app.use((req, res, next) => {
@@ -548,8 +556,14 @@ app.post('/admin/link/:hash/cancel', requireAdmin, (req, res) => {
   res.redirect('/admin');
 });
 
-// ---------- files, folders and private files (files.js) ----------
+// ---------- files, folders and private files (files.js), photo extras (photos.js), albums and guest links (albums.js) ----------
+const photos = createPhotos(ctx);
+ctx.photos = photos;
 const F = mountFiles(app, ctx);
+ctx.F = F;
+mountPhotos(app, ctx, F, photos);
+const albums = mountAlbums(app, ctx, F, photos);
+mountGuest(guestRoutes, ctx, photos, albums);
 const { withUpload, saveFiles, attachmentsHtml, uploadInput, fileTile, systemFolder } = F;
 
 // ---------- your account, profiles and the family page (profile.js) ----------
@@ -559,7 +573,9 @@ mountProfile(app, ctx, F);
 app.get('/', (req, res) => {
   const threads = q(`SELECT t.*, u.display_name AS author, (SELECT COUNT(*) FROM posts p WHERE p.thread_id = t.id) - 1 AS replies
                      FROM threads t JOIN users u ON u.id = t.user_id ORDER BY last_activity DESC LIMIT 5`).all();
-  const photos = q("SELECT * FROM files WHERE kind IN ('photo','video') AND is_private = 0 ORDER BY id DESC LIMIT 8").all();
+  const latest = q("SELECT * FROM files WHERE kind IN ('photo','video') AND is_private = 0 AND live_of IS NULL ORDER BY id DESC LIMIT 8").all();
+  const recentAlbums = q(`SELECT a.*, (SELECT COUNT(*) FROM album_items ai JOIN files f ON f.id = ai.file_id WHERE ai.album_id = a.id AND f.live_of IS NULL) AS n FROM albums a
+                          ORDER BY COALESCE(NULLIF(a.event_date, ''), date(a.created_at / 1000, 'unixepoch')) DESC, a.id DESC LIMIT 4`).all();
   const chat = q('SELECT c.*, u.display_name AS author FROM chat c JOIN users u ON u.id = c.user_id WHERE c.deleted = 0 AND c.thread_root IS NULL ORDER BY c.id DESC LIMIT 4').all().reverse();
   const mentions = q('SELECT COUNT(*) AS n FROM chat_mentions m JOIN chat c ON c.id = m.chat_id WHERE m.user_id = ? AND m.chat_id > ? AND c.deleted = 0').get(req.user.id, q('SELECT mention_read FROM users WHERE id = ?').get(req.user.id).mention_read).n;
   const online = onlineNames().filter((n) => n !== req.user.display_name);
@@ -585,8 +601,13 @@ app.get('/', (req, res) => {
       </section>
       <section class="card wide">
         <div class="card-head"><h2>Latest photos &amp; videos</h2><a href="/media" class="btn small">Upload</a></div>
-        ${photos.length ? `<div class="tiles">${photos.map((f) => fileTile(f)).join('')}</div>` : '<p class="muted">No photos yet.</p>'}
+        ${latest.length ? `<div class="tiles">${latest.map((f) => fileTile(f)).join('')}</div>` : '<p class="muted">No photos yet.</p>'}
       </section>
+      ${ctx.photoCards ? ctx.photoCards(req) : ''}
+      ${recentAlbums.length ? `<section class="card wide">
+        <div class="card-head"><h2>🎉 Event albums</h2><a href="/albums" class="btn small">All albums</a></div>
+        <div class="album-grid small">${recentAlbums.map((a) => { const c = albums.coverOf(a); return `<a class="album-card" href="/albums/${a.id}"><span class="album-cover">${c ? `<img src="${photos.thumbUrl(c)}" alt="" loading="lazy">` : `<span class="album-empty">${esc(a.icon || '🎉')}</span>`}</span><span class="album-info"><b>${esc(a.icon)} ${esc(a.name)}</b><span class="muted small">${a.n} item${a.n === 1 ? '' : 's'}</span></span></a>`; }).join('')}</div>
+      </section>` : ''}
       ${DISCORD_ID ? `<section class="card wide">
         <div class="card-head"><h2>Discord</h2><a href="https://discord.com/channels/${DISCORD_ID}" target="_blank" rel="noopener noreferrer" class="btn small">Open Discord</a></div>
         <div class="discord"><iframe src="https://discord.com/widget?id=${DISCORD_ID}&amp;theme=dark" title="Our Discord" loading="lazy" sandbox="allow-popups allow-popups-to-escape-sandbox allow-same-origin allow-scripts"></iframe></div>

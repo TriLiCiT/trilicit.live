@@ -262,6 +262,72 @@ function migrateExtras(db) {
   `);
   // Threads from before "new" markers existed count as read, so nobody opens the forum to a wall of NEW.
   db.prepare("INSERT OR IGNORE INTO meta (key, value) VALUES ('forum_unread_since', ?)").run(Date.now());
+  migratePhotos(db);
+}
+
+// ---- Photo info, map, edits, video trims, Live photos, event albums, guest links, photo of the week ----
+function migratePhotos(db) {
+  addColumn(db, 'files', 'taken_at', 'INTEGER');            // when the photo was taken (from the photo itself), else NULL
+  addColumn(db, 'files', 'meta_done', 'INTEGER NOT NULL DEFAULT 0'); // the photo's own info has been read
+  addColumn(db, 'files', 'lat', 'REAL');                    // rounded to about 1 km, only when the uploader put it on the map
+  addColumn(db, 'files', 'lng', 'REAL');
+  addColumn(db, 'files', 'loc_clean', 'INTEGER NOT NULL DEFAULT 0'); // the location inside the file has been removed
+  addColumn(db, 'files', 'live_of', 'INTEGER REFERENCES files(id) ON DELETE CASCADE'); // the clip of an iPhone Live Photo
+  addColumn(db, 'files', 'motion_at', 'INTEGER NOT NULL DEFAULT 0'); // where an Android motion photo's clip starts
+  addColumn(db, 'files', 'original_stored', 'TEXT');        // the untouched photo, kept after an edit so it can be undone
+  addColumn(db, 'files', 'edited_at', 'INTEGER');
+  addColumn(db, 'files', 'trim_start', 'REAL');             // video trims: the part to play, in seconds
+  addColumn(db, 'files', 'trim_end', 'REAL');
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS files_taken ON files(COALESCE(taken_at, created_at));
+    CREATE INDEX IF NOT EXISTS files_live ON files(live_of);
+
+    -- Event albums ("Christmas 2026"): a photo can be in any number of albums, wherever its folder is.
+    CREATE TABLE IF NOT EXISTS albums (
+      id INTEGER PRIMARY KEY,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      icon TEXT NOT NULL DEFAULT '',
+      event_date TEXT NOT NULL DEFAULT '',       -- YYYY-MM-DD, optional
+      cover_id INTEGER REFERENCES files(id) ON DELETE SET NULL,
+      folder_id INTEGER REFERENCES folders(id) ON DELETE SET NULL, -- where photos uploaded straight into it are kept
+      open INTEGER NOT NULL DEFAULT 1,           -- everyone can add photos
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS album_items (
+      album_id INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
+      file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+      added_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      added_at INTEGER NOT NULL,
+      PRIMARY KEY (album_id, file_id)
+    );
+    CREATE INDEX IF NOT EXISTS album_items_file ON album_items(file_id);
+
+    -- Links for people without an account: one album or folder, until a date. Only a hash of the link is kept.
+    CREATE TABLE IF NOT EXISTS share_links (
+      id INTEGER PRIMARY KEY,
+      token_hash TEXT NOT NULL UNIQUE,
+      kind TEXT NOT NULL,                        -- album | folder
+      ref_id INTEGER NOT NULL,
+      label TEXT NOT NULL DEFAULT '',
+      allow_download INTEGER NOT NULL DEFAULT 1,
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      views INTEGER NOT NULL DEFAULT 0,
+      last_view INTEGER
+    );
+
+    -- Photo of the week, decided once the week is over (weeks start on Monday in the site's time zone).
+    CREATE TABLE IF NOT EXISTS potw (
+      week TEXT PRIMARY KEY,                     -- the Monday, YYYY-MM-DD
+      file_id INTEGER REFERENCES files(id) ON DELETE SET NULL,
+      score INTEGER NOT NULL DEFAULT 0,
+      picked_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      decided_at INTEGER NOT NULL
+    );
+  `);
 }
 
 // ---- Profiles, notifications, forum boards, polls, chat threads and groups ----

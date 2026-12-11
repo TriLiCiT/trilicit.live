@@ -220,7 +220,7 @@ export function mountProfile(app, ctx, F) {
       posts: q('SELECT COUNT(*) AS n FROM posts WHERE user_id = ?').get(u.id).n,
       chats: q('SELECT COUNT(*) AS n FROM chat WHERE user_id = ? AND deleted = 0').get(u.id).n,
     };
-    const recent = q("SELECT f.*, ? AS uploader FROM files f WHERE f.user_id = ? AND f.is_private = 0 AND f.kind IN ('photo','video') ORDER BY f.created_at DESC, f.id DESC LIMIT 8").all(u.display_name, u.id);
+    const recent = q("SELECT f.*, ? AS uploader FROM files f WHERE f.user_id = ? AND f.is_private = 0 AND f.live_of IS NULL AND f.kind IN ('photo','video') ORDER BY f.created_at DESC, f.id DESC LIMIT 8").all(u.display_name, u.id);
     const first = u.display_name.split(' ')[0];
     res.send(page(req, {
       title: u.display_name, active: 'family', body: `
