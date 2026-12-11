@@ -1,4 +1,5 @@
-// Family chat: replies, threads, @mentions and pings, links, emoji reactions, GIFs, polls and picture/file messages.
+// Family chat: replies, threads, @mentions and pings, links, emoji reactions, GIFs, polls, picture/file messages,
+// voice messages, search, and "seen by" (who has read up to where).
 // The browser asks "what changed since revision N?" every couple of seconds (see public/js/chat.js).
 import { esc, nameTag } from './views.js';
 import { lookOf } from './looks.js';
@@ -111,6 +112,7 @@ export function mountChat(app, ctx, F, { mentions, notifier, discord, polls }) {
         reply: parent ? { id: parent.id, author: parent.author, snippet: parent.deleted ? '' : snip(parent), deleted: !!parent.deleted } : (r.reply_to ? { id: r.reply_to, author: '', snippet: '', deleted: true } : null),
         gif: r.gif_url || '',
         file: f ? { id: f.id, name: f.original_name, kind: f.kind, size: f.size, url: F.fileUrl({ id: f.id, original_name: f.original_name }), page: `/media/${f.id}` } : null,
+        voice: r.voice_secs != null && f ? Number(r.voice_secs) : null,
         poll: r.poll_id ? (pollShapes.get(r.poll_id) || null) : null,
         mentions: m.users.map((u) => ({ u: u.username, n: u.display_name })),
         groups: m.groups.map((g) => ({ s: g.slug, n: g.name })),
@@ -126,13 +128,18 @@ export function mountChat(app, ctx, F, { mentions, notifier, discord, polls }) {
     res.send(page(req, {
       title: 'Chat', active: 'chat', body: `
     <div class="chat-shell card" id="chat" data-admin="${req.user.is_admin ? 1 : 0}"${GIPHY_KEY ? ` data-giphy="${esc(GIPHY_KEY)}"` : ''}>
-      <div class="chat-head"><h1>Family chat</h1><span id="online" class="muted"></span></div>
+      <div class="chat-head"><h1>Family chat</h1><span id="online" class="muted"></span><button type="button" class="btn small chat-search-btn" id="search-btn" aria-expanded="false">🔍 Search</button></div>
+      <div id="search-panel" class="search-panel" hidden>
+        <form id="search-form" class="row" role="search"><input type="search" id="search-input" maxlength="80" placeholder="Search messages or a person's name…" aria-label="Search chat"><button class="btn small primary">Search</button><button type="button" class="btn small" id="search-close" aria-label="Close search">✕</button></form>
+        <div id="search-results" class="search-results" aria-live="polite"></div>
+      </div>
       <div id="thread-bar" class="thread-bar" hidden><button type="button" class="btn small" id="thread-back">← Back to chat</button><b>Thread</b><span id="thread-info" class="muted"></span></div>
       <div id="messages" class="messages" aria-live="polite"><p class="muted center">Loading…</p></div>
       <div id="thread-view" class="messages thread-view" hidden></div>
       <button type="button" id="jump" class="jump" hidden>↓ New messages</button>
       <div id="replybar" class="replybar" hidden><span>Replying to <b id="reply-name"></b>: <span id="reply-snip" class="muted"></span></span><button type="button" class="link" id="reply-cancel" aria-label="Cancel reply">✕</button></div>
       <div id="attachbar" class="replybar" hidden><span>📎 <span id="attach-name"></span></span><button type="button" class="link" id="attach-cancel" aria-label="Remove attachment">✕</button></div>
+      <div id="recbar" class="recbar" hidden><span class="rec-dot" aria-hidden="true"></span><b id="rec-time">0:00</b><span class="muted small" id="rec-note">Recording… (up to 5 minutes)</span><span class="grow"></span><button type="button" class="btn small" id="rec-cancel">Cancel</button><button type="button" class="btn small primary" id="rec-send">Send ➤</button></div>
       <div id="mention-pop" class="pop mention-pop" role="listbox" hidden></div>
       <div id="emoji-pop" class="pop emoji-pop" hidden></div>
       <div id="gif-pop" class="pop gif-pop" hidden></div>
@@ -143,6 +150,7 @@ export function mountChat(app, ctx, F, { mentions, notifier, discord, polls }) {
           <button type="button" class="tool" id="btn-gif" title="GIF" aria-label="GIF">GIF</button>
           <button type="button" class="tool" id="btn-poll" title="Make a poll" aria-label="Make a poll">📊</button>
           <label class="tool" title="Send a picture or file" aria-label="Attach a file">📎<input type="file" id="chat-file" hidden></label>
+          <button type="button" class="tool" id="btn-voice" title="Record a voice message" aria-label="Record a voice message">🎤</button>
         </div>
         <textarea id="chat-input" rows="1" maxlength="${MAX_BODY}" placeholder="Write a message… (@ to mention)" title="Enter sends, Shift+Enter adds a new line. Type @ to mention someone, or : to find an emoji."></textarea>
         <button class="btn primary" id="send">Send</button>
@@ -155,6 +163,24 @@ export function mountChat(app, ctx, F, { mentions, notifier, discord, polls }) {
   });
 
   // ----- reading -----
+  // How far everyone else has read the main chat: each person's avatar sits under the last message they have seen.
+  const readers = (me) => q('SELECT id, display_name, avatar_file, avatar_ver, mention_read FROM users WHERE disabled = 0 AND id != ? AND mention_read > 0').all(me)
+    .map((u) => ({ id: u.id, name: u.display_name, avatar: u.avatar_file ? `/avatar/${u.id}?v=${u.avatar_ver}` : '', seen: u.mention_read }));
+
+  // Search old messages (main chat and threads): words in the message, or the person who wrote it.
+  app.get('/api/chat/search', (req, res) => {
+    const text = clean(req.query.q).slice(0, 80);
+    if (text.length < 2) return res.json({ results: [] });
+    const like = `%${text.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+    const before = Math.floor(Number(req.query.before) || 0);
+    const rows = q(`${SELECT} WHERE c.deleted = 0 AND (c.body LIKE ? ESCAPE '\\' OR u.display_name LIKE ? ESCAPE '\\') ${before ? 'AND c.id < ?' : ''} ORDER BY c.id DESC LIMIT 41`)
+      .all(like, like, ...(before ? [before] : []));
+    res.json({
+      results: rows.slice(0, 40).map((r) => ({ id: r.id, author: r.author, user_id: r.user_id, body: r.body ? r.body.slice(0, 300) : r.file_id ? (r.voice_secs != null ? '🎤 Voice message' : '📎 Attachment') : r.gif_url ? 'GIF' : '', created_at: r.created_at, thread_root: r.thread_root || 0 })),
+      more: rows.length > 40,
+    });
+  });
+
   app.get('/api/chat', (req, res) => {
     const me = req.user.id;
     const since = Math.max(0, Math.floor(Number(req.query.since) || 0));
@@ -167,12 +193,12 @@ export function mountChat(app, ctx, F, { mentions, notifier, discord, polls }) {
     const rev = currentRev();
     if (!since) {
       const rows = q(`${SELECT} WHERE c.deleted = 0 AND c.thread_root IS NULL ORDER BY c.id DESC LIMIT 201`).all();
-      return res.json({ messages: shape(rows.slice(0, 200).reverse(), me), hasMore: rows.length > 200, rev, online });
+      return res.json({ messages: shape(rows.slice(0, 200).reverse(), me), hasMore: rows.length > 200, rev, online, readers: readers(me) });
     }
     // Changes since the last poll. Thread replies come along too; the page files them under their thread.
     const rows = q(`${SELECT} WHERE c.updated > ? ORDER BY c.updated, c.id LIMIT 300`).all(since);
     const more = rows.length === 300;
-    res.json({ messages: shape(rows, me), rev: more ? rows[rows.length - 1].updated : rev, more, online });
+    res.json({ messages: shape(rows, me), rev: more ? rows[rows.length - 1].updated : rev, more, online, readers: readers(me) });
   });
 
   // One thread: the message it hangs under, and every reply.
@@ -233,14 +259,14 @@ export function mountChat(app, ctx, F, { mentions, notifier, discord, polls }) {
 
   // Stores a message and its mentions, moves the change counter on, and tells the people it concerns.
   // Returns the new message id.
-  function insertMessage(user, { body, replyTo, gif, fileId, threadRoot, pollId, pollQuestion }) {
+  function insertMessage(user, { body, replyTo, gif, fileId, threadRoot, pollId, pollQuestion, voiceSecs = null }) {
     const userId = user.id;
     const parsed = mentions.parse(body);
     const targets = mentions.targets(parsed, userId);
     let parentAuthor = 0;
     const id = tx(() => {
-      const id = Number(q('INSERT INTO chat (user_id, body, created_at, reply_to, gif_url, file_id, thread_root, poll_id) VALUES (?,?,?,?,?,?,?,?)')
-        .run(userId, body, now(), replyTo || null, gif || null, fileId || null, threadRoot || null, pollId || null).lastInsertRowid);
+      const id = Number(q('INSERT INTO chat (user_id, body, created_at, reply_to, gif_url, file_id, thread_root, poll_id, voice_secs) VALUES (?,?,?,?,?,?,?,?,?)')
+        .run(userId, body, now(), replyTo || null, gif || null, fileId || null, threadRoot || null, pollId || null, voiceSecs).lastInsertRowid);
       bump(id);
       if (threadRoot) {
         bump(threadRoot); // the message above the thread shows "N replies"
@@ -256,7 +282,7 @@ export function mountChat(app, ctx, F, { mentions, notifier, discord, polls }) {
     // ---- alerts ----
     try {
       const name = user.display_name;
-      const text = snippet(body || pollQuestion || (gif ? 'sent a GIF' : fileId ? 'sent a file' : ''));
+      const text = snippet(body || pollQuestion || (gif ? 'sent a GIF' : voiceSecs != null ? '🎤 sent a voice message' : fileId ? 'sent a file' : ''));
       const url = threadRoot ? `/chat?thread=${threadRoot}&m=${id}` : `/chat?m=${id}`;
       const told = new Set();
       const buckets = new Map();
@@ -321,7 +347,10 @@ export function mountChat(app, ctx, F, { mentions, notifier, discord, polls }) {
       const root = req.body?.thread_root ? checkRoot(req.body.thread_root) : null;
       const [fileId] = F.saveFiles(req, { folderId: F.systemFolder('chat'), via: 'chat' });
       const body = clean(req.body?.body).slice(0, MAX_BODY);
-      const { id } = insertMessage(req.user, { body, replyTo: checkReply(req.body?.reply_to), fileId, threadRoot: root });
+      // A voice message is an audio file recorded in the page, with its length.
+      const secs = Number(req.body?.voice_secs);
+      const voiceSecs = req.body?.voice === '1' && /^audio\//.test(f.mimetype || '') ? (Number.isFinite(secs) ? Math.min(Math.max(secs, 0), 600) : 0) : null;
+      const { id } = insertMessage(req.user, { body, replyTo: checkReply(req.body?.reply_to), fileId, threadRoot: root, voiceSecs });
       res.json({ message: one(id, req.user.id), rev: currentRev() });
     });
 
@@ -388,6 +417,6 @@ export function mountChat(app, ctx, F, { mentions, notifier, discord, polls }) {
 
 // The server-rendered bits of chat used on other pages (home page).
 export function chatSnippet(m) {
-  const text = m.body ? m.body.replace(/\s+/g, ' ').slice(0, 140) : m.gif_url ? 'sent a GIF' : m.file_id ? 'sent a file' : m.poll_id ? 'started a poll' : '';
+  const text = m.body ? m.body.replace(/\s+/g, ' ').slice(0, 140) : m.gif_url ? 'sent a GIF' : m.voice_secs != null ? '🎤 sent a voice message' : m.file_id ? 'sent a file' : m.poll_id ? 'started a poll' : '';
   return `<b>${nameTag(m.author)}</b> ${m.body ? esc(text) : `<i class="muted">${esc(text)}</i>`}`;
 }

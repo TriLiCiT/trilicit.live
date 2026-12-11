@@ -99,6 +99,8 @@ export function layout({ title, user, active = '', body, csrf = '' }) {
       <a href="/media" class="${active === 'media' ? 'on' : ''}">Photo/Vid &amp; Files</a>
       <a href="/chat" class="${active === 'chat' ? 'on' : ''}">Chat <span id="chat-dot" class="dot" hidden></span><span id="mention-badge" class="count-badge" title="Messages that mention you" hidden></span></a>
       <a href="/texts" class="${active === 'texts' ? 'on' : ''}">Texts</a>
+      <a href="/calendar" class="${active === 'calendar' ? 'on' : ''}">Calendar</a>
+      <a href="/recipes" class="${active === 'recipes' ? 'on' : ''}">Recipes</a>
       <a href="/family" class="${active === 'family' ? 'on' : ''}">Family</a>
       ${user.is_admin ? `<a href="/admin" class="${active === 'admin' ? 'on' : ''}">Members</a>` : ''}
     </nav>

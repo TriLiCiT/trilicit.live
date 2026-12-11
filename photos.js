@@ -349,7 +349,7 @@ export function mountPhotos(app, ctx, F, P) {
 
   // Songs for slideshow music: every audio file on the site that is not private.
   app.get('/api/media/audio', (req, res) => {
-    res.json(q("SELECT id, original_name, caption FROM files WHERE kind = 'audio' AND is_private = 0 ORDER BY created_at DESC LIMIT 300").all()
+    res.json(q("SELECT id, original_name, caption FROM files WHERE kind = 'audio' AND is_private = 0 AND id NOT IN (SELECT file_id FROM chat WHERE voice_secs IS NOT NULL AND file_id IS NOT NULL) ORDER BY created_at DESC LIMIT 300").all()
       .map((f) => ({ id: f.id, name: f.caption || f.original_name.replace(/\.[^.]+$/, ''), src: `/f/${f.id}` })));
   });
 

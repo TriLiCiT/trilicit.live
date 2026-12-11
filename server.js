@@ -25,6 +25,8 @@ import { landingPage, ROBOTS_TXT, LLMS_TXT, SITEMAP_XML } from './public-pages.j
 import { mountLearn } from './learn.js';
 import { createPhotos, mountPhotos } from './photos.js';
 import { mountAlbums, mountGuest } from './albums.js';
+import { mountSocial } from './social.js';
+import { mountFamily } from './family.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
@@ -566,6 +568,10 @@ const albums = mountAlbums(app, ctx, F, photos);
 mountGuest(guestRoutes, ctx, photos, albums);
 const { withUpload, saveFiles, attachmentsHtml, uploadInput, fileTile, systemFolder } = F;
 
+// ---------- profile walls, songs, Top 8, themes, status board, stories (social.js); calendar, recipes, tree (family.js) ----------
+mountSocial(app, ctx, F, { notifier, mentions });
+mountFamily(app, ctx, F, { notifier, mentions });
+
 // ---------- your account, profiles and the family page (profile.js) ----------
 mountProfile(app, ctx, F);
 
@@ -586,7 +592,11 @@ app.get('/', (req, res) => {
       <h1>Yo, ${esc(first)} <span class="wave">⚡</span></h1>
       <p class="muted">${online.length ? `<span class="live">●</span> Here right now: ${online.map(nameTag).join(', ')}` : 'Nobody else is on right now.'}</p>
     </section>
+    ${ctx.storyBar ? ctx.storyBar(req) : ''}
+    ${ctx.todayBanner ? ctx.todayBanner(req) : ''}
     <div class="grid-home">
+      ${ctx.statusCard ? ctx.statusCard(req) : ''}
+      ${ctx.upcomingCard ? ctx.upcomingCard(req) : ''}
       <section class="card">
         <div class="card-head"><h2>Forum</h2><a href="/forum" class="btn small">New thread</a></div>
         ${threads.length ? `<ul class="list">${threads.map((t) => `
@@ -612,7 +622,8 @@ app.get('/', (req, res) => {
         <div class="card-head"><h2>Discord</h2><a href="https://discord.com/channels/${DISCORD_ID}" target="_blank" rel="noopener noreferrer" class="btn small">Open Discord</a></div>
         <div class="discord"><iframe src="https://discord.com/widget?id=${DISCORD_ID}&amp;theme=dark" title="Our Discord" loading="lazy" sandbox="allow-popups allow-popups-to-escape-sandbox allow-same-origin allow-scripts"></iframe></div>
       </section>` : ''}
-    </div>`,
+    </div>
+    <script src="/static/js/stories.js" defer></script>`,
   }));
 });
 

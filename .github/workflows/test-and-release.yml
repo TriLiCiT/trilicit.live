@@ -1,0 +1,35 @@
+# Runs the startup test (test/smoke.cjs) on every push. When a push to main passes, the same code is copied to the
+# "live" branch, and Hostinger deploys "live". So code that cannot start never reaches trilicit.live.
+name: Test and release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write   # to update the live branch
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22      # the same as Hostinger
+          cache: npm
+      - run: npm ci
+      - name: Startup test
+        run: npm test
+      - name: Release to the live branch (Hostinger deploys it)
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: git push origin HEAD:refs/heads/live --force

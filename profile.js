@@ -87,6 +87,7 @@ export function mountProfile(app, ctx, F) {
         </form>
       </section>
       <div class="stack">
+        ${ctx.profilePageForm ? ctx.profilePageForm(req, u) : ''}
         <section class="card">
           <h2>Alerts</h2>
           <p class="muted">Choose what you hear about, turn on alerts for this phone or browser, set quiet hours, and pause animations.</p>
@@ -158,9 +159,10 @@ export function mountProfile(app, ctx, F) {
       } else if (b.remove_avatar === '1' && file) {
         removeAvatarFile(file); removeAvatarFile(still); file = null; still = null; anim = 0; ver += 1;
       }
+      const statusAt = form.status_emoji !== u.status_emoji || form.status_text !== u.status_text ? now() : u.status_at;
       q(`UPDATE users SET avatar_file = ?, avatar_ver = ?, avatar_still = ?, avatar_anim = ?, name_color = ?, name_color2 = ?, name_font = ?, name_effect = ?,
-                          status_emoji = ?, status_text = ?, bio = ? WHERE id = ?`)
-        .run(file, ver, still, anim, form.name_color, form.name_color2, form.name_font, form.name_effect, form.status_emoji, form.status_text, form.bio, u.id);
+                          status_emoji = ?, status_text = ?, bio = ?, status_at = ? WHERE id = ?`)
+        .run(file, ver, still, anim, form.name_color, form.name_color2, form.name_font, form.name_effect, form.status_emoji, form.status_text, form.bio, statusAt, u.id);
       refreshDirectory();
       res.redirect('/account?ok=1');
     });
@@ -196,7 +198,7 @@ export function mountProfile(app, ctx, F) {
                      FROM users u WHERE u.disabled = 0 ORDER BY u.display_name COLLATE NOCASE`).all();
     res.send(page(req, {
       title: 'Family', active: 'family', body: `
-    <div class="page-head"><h1>Family</h1><span class="muted">${users.length} member${users.length === 1 ? '' : 's'}</span></div>
+    <div class="page-head"><h1>Family</h1><span class="row"><span class="muted">${users.length} member${users.length === 1 ? '' : 's'}</span><a class="btn small" href="/family/tree">🌳 Family tree</a><a class="btn small" href="/calendar">📅 Calendar</a></span></div>
     <div class="family-grid">${users.map((u) => `
       <div class="card member-card">
         <a class="member-link" href="/family/${u.id}">
@@ -222,9 +224,12 @@ export function mountProfile(app, ctx, F) {
     };
     const recent = q("SELECT f.*, ? AS uploader FROM files f WHERE f.user_id = ? AND f.is_private = 0 AND f.live_of IS NULL AND f.kind IN ('photo','video') ORDER BY f.created_at DESC, f.id DESC LIMIT 8").all(u.display_name, u.id);
     const first = u.display_name.split(' ')[0];
+    const P = ctx.profileParts ? ctx.profileParts(req, u) : { wrapClass: 'profile-page', style: '', banner: '', story: '', song: '', top8: '', wall: '' };
     res.send(page(req, {
       title: u.display_name, active: 'family', body: `
     <p><a href="/family" class="muted">← Family</a></p>
+    <div class="${P.wrapClass}"${P.style ? ` style="${esc(P.style)}"` : ''}>
+    ${P.banner}
     <section class="card profile-head">
       ${avatar(u.display_name, 'xl')}
       <div class="grow">
@@ -232,22 +237,34 @@ export function mountProfile(app, ctx, F) {
         ${u.status_emoji || u.status_text ? `<p class="status">${esc(u.status_emoji)} ${esc(u.status_text)}</p>` : ''}
         ${online(u) ? '<p><span class="live">●</span> Here right now</p>' : ''}
         ${u.bio ? `<p class="bio-full">${esc(u.bio).replace(/\n/g, '<br>')}</p>` : '<p class="muted">No bio yet.</p>'}
-        <p class="muted small">Joined ${fullTime(u.created_at, 'date')}</p>
-        ${u.id === req.user.id ? '<p><a class="btn small primary" href="/account">Edit my profile</a></p>' : !u.disabled ? `
+        <p class="muted small">Joined ${fullTime(u.created_at, 'date')}${u.birthday ? ` · 🎂 ${esc(new Date(Date.UTC(2000, Number(u.birthday.slice(-5, -3)) - 1, Number(u.birthday.slice(-2)))).toLocaleDateString('en-US', { month: 'long', day: 'numeric', timeZone: 'UTC' }))}` : ''}</p>
+        <div class="row">${P.story}
+        ${u.id === req.user.id ? '<a class="btn small primary" href="/account">Edit my profile</a><a class="btn small" href="/account#page">🎨 Page look, song &amp; Top 8</a>' : ''}</div>
+        ${u.id !== req.user.id && !u.disabled ? `
         <form class="row ping-form" data-ping-form="${u.id}" data-name="${esc(u.display_name)}">
           <input name="note" maxlength="80" placeholder="Optional note, e.g. call me when you can" aria-label="Note to send with the ping">
           <button class="btn small primary">👋 Ping ${esc(first)}</button>
           <span class="muted small ping-result" role="status"></span>
         </form>` : ''}
+        ${P.song}
       </div>
     </section>
-    <section class="card"><div class="stats">
-      <div><b>${n.files}</b><span class="muted">upload${n.files === 1 ? '' : 's'}</span></div>
-      <div><b>${n.posts}</b><span class="muted">forum post${n.posts === 1 ? '' : 's'}</span></div>
-      <div><b>${n.chats}</b><span class="muted">chat message${n.chats === 1 ? '' : 's'}</span></div>
-    </div></section>
-    ${recent.length ? `<section class="card"><div class="card-head"><h2>Recent photos &amp; videos</h2><a class="btn small" href="/media?q=${encodeURIComponent(u.display_name)}&all=1">All of ${esc(first)}'s uploads</a></div>
-      <div class="tiles">${recent.map((f) => F.fileTile(f)).join('')}</div></section>` : ''}`,
+    <div class="profile-cols">
+      <div class="profile-side">
+        <section class="card"><div class="stats">
+          <div><b>${n.files}</b><span class="muted">upload${n.files === 1 ? '' : 's'}</span></div>
+          <div><b>${n.posts}</b><span class="muted">forum post${n.posts === 1 ? '' : 's'}</span></div>
+          <div><b>${n.chats}</b><span class="muted">chat message${n.chats === 1 ? '' : 's'}</span></div>
+        </div></section>
+        ${P.top8}
+        ${recent.length ? `<section class="card"><div class="card-head"><h2>Recent photos &amp; videos</h2><a class="btn small" href="/media?q=${encodeURIComponent(u.display_name)}&all=1">All</a></div>
+          <div class="tiles">${recent.map((f) => F.fileTile(f)).join('')}</div></section>` : ''}
+      </div>
+      <div class="profile-main">${P.wall}</div>
+    </div>
+    </div>
+    <script src="/static/js/stories.js" defer></script>
+    <script src="/static/js/profile-page.js" defer></script>`,
     }));
   });
 

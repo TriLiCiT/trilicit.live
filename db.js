@@ -263,6 +263,160 @@ function migrateExtras(db) {
   // Threads from before "new" markers existed count as read, so nobody opens the forum to a wall of NEW.
   db.prepare("INSERT OR IGNORE INTO meta (key, value) VALUES ('forum_unread_since', ?)").run(Date.now());
   migratePhotos(db);
+  migrateFamily(db);
+}
+
+// ---- Profile pages (wall, song, Top 8, theme, stories), chat voice notes, calendar, potlucks, recipes, family tree ----
+function migrateFamily(db) {
+  addColumn(db, 'users', 'profile_song', 'INTEGER REFERENCES files(id) ON DELETE SET NULL'); // an audio file on the site
+  addColumn(db, 'users', 'profile_theme', "TEXT NOT NULL DEFAULT ''");   // JSON: accent, bg, header and background photos
+  addColumn(db, 'users', 'top8', "TEXT NOT NULL DEFAULT ''");            // JSON list of member ids, in order
+  addColumn(db, 'users', 'status_at', 'INTEGER NOT NULL DEFAULT 0');     // when the status last changed
+  addColumn(db, 'users', 'birthday', "TEXT NOT NULL DEFAULT ''");        // MM-DD, or YYYY-MM-DD when they share the year
+  addColumn(db, 'chat', 'voice_secs', 'REAL');                           // set for a voice message: how long it is
+  db.exec(`
+    -- Posts on someone's profile wall. A comment is a post with a parent.
+    CREATE TABLE IF NOT EXISTS wall_posts (
+      id INTEGER PRIMARY KEY,
+      profile_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      parent_id INTEGER REFERENCES wall_posts(id) ON DELETE CASCADE,
+      body TEXT NOT NULL,
+      file_id INTEGER REFERENCES files(id) ON DELETE SET NULL,
+      created_at INTEGER NOT NULL,
+      edited_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS wall_profile ON wall_posts(profile_id, id);
+    CREATE INDEX IF NOT EXISTS wall_parent ON wall_posts(parent_id);
+    CREATE TABLE IF NOT EXISTS wall_reactions (
+      post_id INTEGER NOT NULL REFERENCES wall_posts(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      emoji TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (post_id, user_id, emoji)
+    );
+
+    -- 24-hour stories: a photo or video that disappears the next day.
+    CREATE TABLE IF NOT EXISTS stories (
+      id INTEGER PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      file_id INTEGER REFERENCES files(id) ON DELETE CASCADE,
+      caption TEXT NOT NULL DEFAULT '',
+      keep INTEGER NOT NULL DEFAULT 0,          -- keep the photo in Photo/Vid & Files after the story ends
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS stories_live ON stories(expires_at);
+    CREATE TABLE IF NOT EXISTS story_views (
+      story_id INTEGER NOT NULL REFERENCES stories(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      at INTEGER NOT NULL,
+      PRIMARY KEY (story_id, user_id)
+    );
+
+    -- Calendar: events (with RSVPs and potluck sign-ups) and dates that come back every year (anniversaries...).
+    CREATE TABLE IF NOT EXISTS events (
+      id INTEGER PRIMARY KEY,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      location TEXT NOT NULL DEFAULT '',
+      start_date TEXT NOT NULL,                 -- YYYY-MM-DD
+      start_time TEXT NOT NULL DEFAULT '',      -- HH:MM, empty for all day
+      end_date TEXT NOT NULL DEFAULT '',
+      end_time TEXT NOT NULL DEFAULT '',
+      icon TEXT NOT NULL DEFAULT '',
+      potluck INTEGER NOT NULL DEFAULT 0,
+      album_id INTEGER REFERENCES albums(id) ON DELETE SET NULL,
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS events_date ON events(start_date);
+    CREATE TABLE IF NOT EXISTS event_rsvps (
+      event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      status TEXT NOT NULL,                     -- going | maybe | no
+      guests INTEGER NOT NULL DEFAULT 0,
+      note TEXT NOT NULL DEFAULT '',
+      at INTEGER NOT NULL,
+      PRIMARY KEY (event_id, user_id)
+    );
+    CREATE TABLE IF NOT EXISTS event_items (
+      id INTEGER PRIMARY KEY,
+      event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+      label TEXT NOT NULL,
+      claimed_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      note TEXT NOT NULL DEFAULT '',
+      added_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS family_dates (
+      id INTEGER PRIMARY KEY,
+      title TEXT NOT NULL,                      -- e.g. "Mom & Dad's anniversary"
+      month INTEGER NOT NULL,
+      day INTEGER NOT NULL,
+      year INTEGER,                             -- the first year, when known (for "35th")
+      kind TEXT NOT NULL DEFAULT 'anniversary', -- anniversary | birthday | other
+      icon TEXT NOT NULL DEFAULT '',
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at INTEGER NOT NULL
+    );
+
+    -- Recipe book.
+    CREATE TABLE IF NOT EXISTS recipes (
+      id INTEGER PRIMARY KEY,
+      title TEXT NOT NULL,
+      source TEXT NOT NULL DEFAULT '',          -- "Grandma Rose", a cookbook, a website
+      servings INTEGER NOT NULL DEFAULT 4,
+      prep_mins INTEGER NOT NULL DEFAULT 0,
+      cook_mins INTEGER NOT NULL DEFAULT 0,
+      ingredients TEXT NOT NULL DEFAULT '',     -- one per line
+      steps TEXT NOT NULL DEFAULT '',           -- one per line
+      notes TEXT NOT NULL DEFAULT '',
+      tags TEXT NOT NULL DEFAULT '',            -- comma separated
+      photo_id INTEGER REFERENCES files(id) ON DELETE SET NULL,
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS recipe_favs (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      recipe_id INTEGER NOT NULL REFERENCES recipes(id) ON DELETE CASCADE,
+      PRIMARY KEY (user_id, recipe_id)
+    );
+
+    -- Family tree: people (members or not, living or not), who their parents are, and partners.
+    CREATE TABLE IF NOT EXISTS tree_people (
+      id INTEGER PRIMARY KEY,
+      name TEXT NOT NULL,
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL, -- when they have an account here
+      born TEXT NOT NULL DEFAULT '',            -- free text: "1952" or "March 3, 1952"
+      died TEXT NOT NULL DEFAULT '',
+      note TEXT NOT NULL DEFAULT '',
+      photo_id INTEGER REFERENCES files(id) ON DELETE SET NULL,
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS tree_parents (
+      child_id INTEGER NOT NULL REFERENCES tree_people(id) ON DELETE CASCADE,
+      parent_id INTEGER NOT NULL REFERENCES tree_people(id) ON DELETE CASCADE,
+      PRIMARY KEY (child_id, parent_id)
+    );
+    CREATE TABLE IF NOT EXISTS tree_partners (
+      a INTEGER NOT NULL REFERENCES tree_people(id) ON DELETE CASCADE,
+      b INTEGER NOT NULL REFERENCES tree_people(id) ON DELETE CASCADE,
+      PRIMARY KEY (a, b)
+    );
+  `);
+  // Built-in folders for story pictures and recipe photos.
+  const sys = db.prepare("SELECT 1 FROM folders WHERE kind = ?");
+  for (const [kind, name] of [['stories', 'Stories'], ['recipes', 'Recipe photos']]) {
+    if (!sys.get(kind)) {
+      let n = name; let i = 2;
+      while (db.prepare('SELECT 1 FROM folders WHERE parent_id IS NULL AND name = ?').get(n)) n = `${name} (${i++})`;
+      db.prepare("INSERT INTO folders (parent_id, name, kind, created_by, created_at) VALUES (NULL, ?, ?, NULL, ?)").run(n, kind, Date.now());
+    }
+  }
 }
 
 // ---- Photo info, map, edits, video trims, Live photos, event albums, guest links, photo of the week ----

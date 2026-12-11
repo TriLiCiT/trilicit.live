@@ -152,3 +152,13 @@
     reset();
   });
 })();
+
+// "Your profile page": the accent color swatches.
+document.querySelectorAll('#page .swatches[data-target]').forEach((row) => {
+  const input = document.getElementById(row.dataset.target);
+  row.addEventListener('click', (e) => {
+    const s = e.target.closest('button.swatch'); if (!s) return;
+    input.value = s.dataset.color || '';
+    row.querySelectorAll('.swatch').forEach((x) => x.classList.toggle('on', x === s));
+  });
+});

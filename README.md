@@ -24,6 +24,18 @@ by default; an admin can remove them from older files on Photo/Vid & Files. **Ev
 locations first), **photo of the week** (most reactions, stars and comments that week), **Throwback Thursday** on Home,
 **slideshow music** (any audio file on the site) and a **collage maker**.
 
+**Profiles:** a wall people post and comment on (with reactions), a profile song, a Top 8, a page theme (accent color,
+background, header and background photos), a status board on Home, and 24-hour stories (photo or video, with who saw
+them). **Chat:** voice messages (record in the page), search, and "seen by" (each person's picture sits under the last
+message they read). **Family life:** a calendar with events (RSVPs, guests, potluck sign-ups, a linked photo album,
+"add to my calendar"), birthdays from account pages and other yearly dates, with reminders on the day; a recipe book
+(scaling by servings, tags, favorites, print); and a family tree (parents, partners, children, linked to member pages).
+
+**Safe deploys:** `npm test` (test/smoke.cjs) starts the site the way Hostinger does (with `require()`), makes an account,
+opens every page and uploads a photo. GitHub runs it on every push to `main`
+(.github/workflows/test-and-release.yml) and only copies code that passes to the `live` branch. **Hostinger deploys
+`live`**, so a push that would not start never reaches the site. Add new pages to `MEMBER_PAGES` in the test.
+
 **Forum:** NEW markers and "jump to new", mark everything read, follow or mute a thread, edit posts and rename threads,
 quote replies, emoji reactions, view counts, sorting and paging, search across titles and posts, and **☑ Select** on a
 board to mark read, follow, mute, pin, lock, move or delete many threads at once. A board can be set so only admins start

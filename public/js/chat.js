@@ -111,6 +111,7 @@
     }
     const f = m.file;
     if (!f) return;
+    if (m.voice != null) { bubble.append(voicePlayer(f.url, m.voice)); return; }
     if (f.kind === 'photo') {
       const a = el('a'); a.href = f.page; a.target = '_blank'; a.rel = 'noopener';
       const img = el('img'); img.src = f.url; img.alt = f.name; img.loading = 'lazy';
@@ -123,6 +124,30 @@
     } else {
       const a = el('a', 'file-chip', `📄 ${f.name}`); a.href = f.page; a.target = '_blank'; a.rel = 'noopener'; bubble.append(a);
     }
+  }
+
+  // A voice message: play/pause, a bar you can tap to jump, the time, and a speed button.
+  const fmtDur = (s) => { s = Math.max(0, Math.round(s || 0)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+  function voicePlayer(url, secs) {
+    const w = el('div', 'voice-msg');
+    const play = el('button', 'vm-play', '▶'); play.type = 'button'; play.setAttribute('aria-label', 'Play voice message');
+    const bar = el('div', 'vm-bar'); const fill = el('i'); bar.append(fill);
+    const time = el('span', 'vm-time', fmtDur(secs));
+    const speed = el('button', 'vm-speed', '1×'); speed.type = 'button'; speed.title = 'Playback speed';
+    const a = new Audio(); a.preload = 'none'; a.src = url;
+    const total = () => (Number.isFinite(a.duration) && a.duration > 0 ? a.duration : secs || 0);
+    play.addEventListener('click', () => {
+      if (a.paused) { document.querySelectorAll('.voice-msg.playing').forEach((x) => x !== w && x.dispatchEvent(new Event('stopvoice'))); a.play().catch(() => {}); } else a.pause();
+    });
+    w.addEventListener('stopvoice', () => a.pause());
+    a.addEventListener('play', () => { play.textContent = '❚❚'; w.classList.add('playing'); });
+    a.addEventListener('pause', () => { play.textContent = '▶'; w.classList.remove('playing'); });
+    a.addEventListener('timeupdate', () => { const t = total(); fill.style.width = t ? `${Math.min(100, (a.currentTime / t) * 100)}%` : '0'; time.textContent = `${fmtDur(a.currentTime)} / ${fmtDur(t)}`; });
+    a.addEventListener('ended', () => { fill.style.width = '0'; time.textContent = fmtDur(total()); });
+    bar.addEventListener('click', (e) => { const r = bar.getBoundingClientRect(); const t = total(); if (!t) return; a.currentTime = ((e.clientX - r.left) / r.width) * t; if (a.paused) a.play().catch(() => {}); });
+    speed.addEventListener('click', () => { const next = { 1: 1.5, 1.5: 2, 2: 1 }[a.playbackRate] || 1; a.playbackRate = next; speed.textContent = `${next}×`; });
+    w.append(el('span', 'vm-icon', '🎤'), play, bar, time, speed);
+    return w;
   }
 
   // ----- one message -----
@@ -251,6 +276,7 @@
     const top = list.filter((m) => !m.thread_root);
     const inThread = thr.root ? list.filter((m) => m.thread_root === thr.root) : [];
     const { mentionedNew } = applyTo(main, top, opts);
+    if (readers.length) setTimeout(renderSeen, 0);
     if (mentionedNew && !document.hidden) markRead();
     if (thr.root) {
       for (const m of top) {
@@ -279,8 +305,8 @@
     box.scrollTop = box.scrollHeight - before; main.pinned = false;
     return data.messages.length > 0;
   }
-  async function goTo(id, L = cur) {
-    if (!L.isThread) for (let tries = 0; tries < 6 && !L.msgs.has(id); tries++) { if (!(await loadOlder())) break; }
+  async function goTo(id, L = cur, maxPages = 6) {
+    if (!L.isThread) for (let tries = 0; tries < maxPages && !L.msgs.has(id); tries++) { if (!(await loadOlder())) break; }
     const hit = L.msgs.get(id) || (L.isThread && id === L.root ? { el: L.rootEl } : null);
     if (!hit) return;
     hit.el.scrollIntoView({ block: 'center', behavior: 'smooth' });
@@ -328,6 +354,35 @@
     if (o?.data.thread?.unread) { o.data.thread.unread = 0; rebuild(o, main); }
   }
 
+  // ----- seen by: each person's little picture sits under the last message they have read -----
+  let readers = [];
+  function renderSeen() {
+    const ids = [...main.msgs.keys()].sort((a, b) => a - b);
+    if (!ids.length) return;
+    const at = new Map();
+    for (const r of readers) {
+      let target = 0;
+      for (const id of ids) { if (id <= r.seen) target = id; else break; }
+      if (!target) continue;
+      at.set(target, [...(at.get(target) || []), r]);
+    }
+    main.box.querySelectorAll('.seen-row').forEach((x) => x.remove());
+    for (const [id, list] of at) {
+      const o = main.msgs.get(id); if (!o) continue;
+      const rowEl = el('div', 'seen-row');
+      rowEl.title = `Seen by ${list.map((r) => r.name).join(', ')}`;
+      rowEl.setAttribute('aria-label', rowEl.title);
+      for (const r of list.slice(0, 6)) {
+        const s = el('span', 'seen-av');
+        if (r.avatar) { const img = el('img'); img.src = r.avatar; img.alt = ''; s.append(img); } else { s.textContent = initials(r.name); s.style.background = `hsl(${hue(r.name)} 55% 40%)`; }
+        rowEl.append(s);
+      }
+      if (list.length > 6) rowEl.append(el('span', 'seen-more', `+${list.length - 6}`));
+      if (id === ids.at(-1) && o.data.user_id === ME) rowEl.append(el('span', 'seen-label', list.length === 1 ? `Seen by ${list[0].name.split(' ')[0]}` : `Seen by ${list.length}`));
+      o.el.append(rowEl);
+    }
+  }
+
   // ----- talking to the server -----
   const headers = { 'Content-Type': 'application/json', 'X-CSRF': CSRF };
   async function poll() {
@@ -345,6 +400,7 @@
       rev = data.rev ?? rev;
       const others = (data.online || []).filter((n) => n !== ME_NAME);
       onlineEl.textContent = others.length ? `Here now: ${others.join(', ')}` : 'Nobody else is here';
+      if (data.readers) { readers = data.readers; renderSeen(); }
       if (first && !document.hidden) markRead();
       if (data.more) { polling = false; poll(); return; }
     } catch { /* offline: try again next time */ } finally { polling = false; }
@@ -449,6 +505,92 @@
     } finally { sending = false; sendBtn.disabled = false; input.focus(); }
   }
   form.addEventListener('submit', (e) => { e.preventDefault(); send(); });
+
+  // ----- voice messages: tap 🎤, talk, then Send (or Cancel) -----
+  const recbar = document.getElementById('recbar');
+  const recTime = document.getElementById('rec-time');
+  let rec = null;
+  const pickType = () => ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/webm'].find((t) => window.MediaRecorder?.isTypeSupported?.(t)) || '';
+  async function startVoice() {
+    if (rec) return;
+    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) { alert('This browser cannot record voice messages.'); return; }
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); } catch { alert('The microphone is blocked. Allow it for this site in your browser settings, then try again.'); return; }
+    const type = pickType();
+    const mr = new MediaRecorder(stream, type ? { mimeType: type, audioBitsPerSecond: 48000 } : undefined);
+    const chunks = [];
+    rec = { mr, stream, chunks, start: Date.now(), send: false, tick: null };
+    mr.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+    mr.onstop = async () => {
+      const r = rec; rec = null;
+      clearInterval(r.tick); r.stream.getTracks().forEach((t) => t.stop());
+      recbar.hidden = true; form.hidden = false;
+      if (!r.send || !chunks.length) return;
+      const secs = (Date.now() - r.start) / 1000;
+      if (secs < 0.8) return;
+      const base = (mr.mimeType || type || 'audio/webm').split(';')[0];
+      const ext = base.includes('mp4') ? 'm4a' : base.includes('ogg') ? 'ogg' : 'webm';
+      const file = new File([new Blob(chunks, { type: base })], `voice-message-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.${ext}`, { type: base });
+      await sendVoice(file, secs);
+    };
+    mr.start(1000);
+    recbar.hidden = false; form.hidden = true;
+    rec.tick = setInterval(() => {
+      const s = (Date.now() - rec.start) / 1000;
+      recTime.textContent = fmtDur(s);
+      if (s >= 300) { rec.send = true; rec.mr.stop(); }
+    }, 250);
+  }
+  async function sendVoice(file, secs) {
+    const threadRoot = cur === thr ? thr.root : 0;
+    const fd = new FormData();
+    fd.append('body', ''); fd.append('voice', '1'); fd.append('voice_secs', String(Math.round(secs * 10) / 10));
+    if (replyTo) fd.append('reply_to', String(replyTo.id)); if (threadRoot) fd.append('thread_root', String(threadRoot));
+    fd.append('file', file);
+    const r = await fetch('/api/chat/upload', { method: 'POST', headers: { 'X-CSRF': CSRF }, body: fd });
+    if (!r.ok) { alert((await r.text()).slice(0, 200) || 'The voice message did not send.'); return; }
+    stopReply();
+    apply([(await r.json()).message], { fromPoll: false });
+    poll();
+  }
+  document.getElementById('btn-voice').addEventListener('click', startVoice);
+  document.getElementById('rec-send').addEventListener('click', () => { if (rec) { rec.send = true; rec.mr.stop(); } });
+  document.getElementById('rec-cancel').addEventListener('click', () => { if (rec) { rec.send = false; rec.mr.stop(); } });
+
+  // ----- search -----
+  const sPanel = document.getElementById('search-panel'); const sInput = document.getElementById('search-input'); const sResults = document.getElementById('search-results');
+  const sBtn = document.getElementById('search-btn');
+  const toggleSearch = (on) => { sPanel.hidden = !on; sBtn.setAttribute('aria-expanded', String(on)); if (on) sInput.focus(); };
+  sBtn.addEventListener('click', () => toggleSearch(sPanel.hidden));
+  document.getElementById('search-close').addEventListener('click', () => toggleSearch(false));
+  let sLast = 0;
+  async function runSearch(more = false) {
+    const text = sInput.value.trim();
+    if (text.length < 2) { sResults.textContent = 'Type at least 2 letters.'; return; }
+    const r = await fetch(`/api/chat/search?q=${encodeURIComponent(text)}${more && sLast ? `&before=${sLast}` : ''}`);
+    const data = await r.json();
+    if (!more) sResults.textContent = '';
+    if (!data.results.length && !more) { sResults.textContent = 'Nothing found.'; return; }
+    const low = text.toLowerCase();
+    for (const m of data.results) {
+      const b = el('button', 'search-hit'); b.type = 'button';
+      const head = el('div', 'sh-head'); head.append(el('b', '', m.author), el('span', 'muted small', `${new Date(m.created_at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}${m.thread_root ? ' · in a thread' : ''}`));
+      const body = el('div', 'sh-body');
+      const i = m.body.toLowerCase().indexOf(low);
+      if (i >= 0) { body.append(m.body.slice(Math.max(0, i - 50), i)); body.append(el('mark', '', m.body.slice(i, i + text.length))); body.append(m.body.slice(i + text.length, i + text.length + 120)); } else body.textContent = m.body.slice(0, 160);
+      b.append(head, body);
+      b.addEventListener('click', async () => {
+        toggleSearch(false);
+        if (m.thread_root) await openThread(m.thread_root, { focus: m.id });
+        else { if (cur === thr) closeThread(); await goTo(m.id, main, 60); }
+      });
+      sResults.append(b);
+      sLast = m.id;
+    }
+    sResults.querySelector('.sh-more')?.remove();
+    if (data.more) { const mb = el('button', 'btn small sh-more', 'Older results'); mb.type = 'button'; mb.addEventListener('click', () => runSearch(true)); sResults.append(mb); }
+  }
+  document.getElementById('search-form').addEventListener('submit', (e) => { e.preventDefault(); runSearch(false); });
 
   // ----- typing: @mentions and :emoji: suggestions -----
   let popItems = []; let popIndex = 0; let popKind = '';

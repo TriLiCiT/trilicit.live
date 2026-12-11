@@ -380,7 +380,7 @@ export function mountFiles(app, ctx) {
   // The folder's chosen cover, or else its newest photo.
   const COVER_COL = `COALESCE((SELECT c.id FROM files c WHERE c.id = f.cover_id AND c.kind = 'photo' AND c.is_private = 0),
       (SELECT c.id FROM files c WHERE c.folder_id = f.id AND c.kind = 'photo' AND c.is_private = 0 ORDER BY c.created_at DESC, c.id DESC LIMIT 1)) AS cover`;
-  const folderIcon = (f) => esc(f.icon) || (f.kind === 'chat' ? '💬' : f.kind === 'forum' ? '🗂️' : '📁');
+  const folderIcon = (f) => esc(f.icon) || ({ chat: '💬', forum: '🗂️', stories: '⭕', recipes: '🍳' }[f.kind] || '📁');
   const canEditFolder = (req, f) => !!f && (req.user.is_admin === 1 || (f.created_by === req.user.id && !f.kind));
 
   // A folder and every folder inside it, at any depth.
@@ -1007,6 +1007,7 @@ export function mountFiles(app, ctx) {
           ${ctx.albumOptions && ctx.albumOptions(req) ? `<form method="post" action="/media/bulk" class="row">${csrfField(req)}<input type="hidden" name="back" value="/media/${f.id}"><input type="hidden" name="ids" value="${f.id}"><select name="to_album" aria-label="Album">${ctx.albumOptions(req)}</select><button class="btn small" name="action" value="album">➕ Add to album</button></form>` : ''}
           ${mine ? (f.lat != null ? `<form method="post" action="/media/${f.id}/map">${csrfField(req)}<button class="btn small" title="Take it off the family map">🗺️ Take off the map</button></form>` : !f.loc_clean ? `<form method="post" action="/media/${f.id}/map">${csrfField(req)}<input type="hidden" name="on" value="1"><button class="btn small" title="Uses the location inside the file, rounded to about 1 km">🗺️ Put on the map</button></form>` : '') : ''}
           ${mine && !f.loc_clean ? `<form method="post" action="/media/${f.id}/unlocate" data-confirm="Remove the GPS location from inside this file? The picture itself does not change.">${csrfField(req)}<button class="btn small">📍 Remove location from the file</button></form>` : ''}
+          ${f.kind === 'photo' ? `<form method="post" action="/media/${f.id}/profile" class="row">${csrfField(req)}<select name="as" aria-label="Where on my profile"><option value="header">as my profile header</option><option value="back">as my profile background</option></select><button class="btn small">🧑 Use on my profile</button></form>` : ''}
           ${req.user.is_admin === 1 ? `<form method="post" action="/media/${f.id}/potw">${csrfField(req)}<button class="btn small" title="Choose this as this week's photo of the week">👑 Photo of the week</button></form>` : ''}
         </div>` : ''}
         ${f.is_private && owner ? `<details class="manage"><summary class="btn small">Change this file's password</summary>

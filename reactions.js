@@ -2,7 +2,7 @@
 import { esc } from './views.js';
 
 export const REACTIONS = ['❤️', '👍', '😂', '😮', '😢', '🔥'];
-const TABLES = { file: ['file_reactions', 'file_id'], post: ['post_reactions', 'post_id'] };
+const TABLES = { file: ['file_reactions', 'file_id'], post: ['post_reactions', 'post_id'], wall: ['wall_reactions', 'post_id'] };
 
 // [{ emoji, n, mine, who }] for every reaction, in a fixed order.
 export function reactionSummary(q, kind, id, uid) {
