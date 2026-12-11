@@ -11,12 +11,13 @@ import { inspectImage } from './imageinfo.js';
 import { localToUtc, validTz, utcToLocal, addDays } from './sms-time.js';
 
 // The picture library. If it cannot load on the server, the site still works: it just shows full-size photos.
+// Loaded in the background (no top-level await: Hostinger starts the app with require(), which cannot wait).
 let sharp = null;
-try {
-  sharp = (await import('sharp')).default;
+const sharpReady = import('sharp').then((m) => {
+  sharp = m.default;
   sharp.concurrency(1);
   sharp.cache(false);
-} catch (e) { console.warn('Photos: sharp is not available, so thumbnails and smaller copies are off:', e.message); }
+}).catch((e) => { console.warn('Photos: sharp is not available, so thumbnails and smaller copies are off:', e.message); });
 
 const SITE_TZ = validTz(process.env.SITE_TIMEZONE || '') ? process.env.SITE_TIMEZONE : 'America/Chicago';
 const SIZES = { thumb: { px: 480, ext: 'webp' }, web: { px: 2048, ext: 'jpg' } };
@@ -45,6 +46,7 @@ export function createPhotos(ctx) {
   // ---------- thumbnails and smaller copies ----------
   // Returns the path of a cached smaller version, making it the first time. null when there can't be one.
   async function sized(f, size) {
+    await sharpReady;
     if (!canResize(f) || !SIZES[size]) return null;
     const { px, ext } = SIZES[size];
     const out = path.join(CACHE, size, `${f.stored_name}.${ext}`);
