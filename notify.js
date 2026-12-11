@@ -5,7 +5,7 @@ import { esc, when, fullTime, SITE_NAME } from './views.js';
 
 export const CATEGORIES = [
   { id: 'mention', icon: '📣', label: 'Mentions and pings', help: 'Someone @mentions you, pings a group you are in, uses @here or @everyone, or taps the Ping button on your page.', def: true },
-  { id: 'reply', icon: '↩️', label: 'Replies', help: 'Someone replies to your chat message, writes in a chat thread you are in, or replies in a forum thread you started or posted in.', def: true },
+  { id: 'reply', icon: '↩️', label: 'Replies', help: 'Someone replies to your chat message, writes in a chat thread you are in, replies in a forum thread you started, posted in or follow, or comments on (or reacts to) your photos and files.', def: true },
   { id: 'poll', icon: '📊', label: 'Polls', help: 'A new poll, and the result when a poll you made or voted in closes.', def: true },
   { id: 'forum', icon: '🗂️', label: 'New forum threads', help: 'Someone starts a new thread.', def: true },
   { id: 'texts', icon: '📱', label: 'Problems with texts', help: 'A text you sent did not reach someone, or something is wrong with your phone number.', def: true },

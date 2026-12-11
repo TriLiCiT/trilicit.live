@@ -394,6 +394,35 @@ ctx.onUploaded = ({ user, count, folder, folderId }) => {
 };
 // Opening the files page means the "new files" alerts have been seen.
 ctx.onFilesViewed = (user) => { notifier.markRead(user.id, { sql: "type = 'files'" }); };
+ctx.mentions = mentions;
+// Opening a photo clears the alerts about comments and reactions on it.
+ctx.onFileViewed = (user, fileId) => { notifier.markRead(user.id, { sql: 'url = ? OR url LIKE ?', args: [`/media/${fileId}`, `/media/${fileId}#%`] }); };
+const fileWord = (f) => (f.kind === 'photo' ? 'photo' : f.kind === 'video' ? 'video' : f.kind === 'audio' ? 'song' : 'file');
+// A comment under a photo, video or file: anyone @mentioned hears first, then the uploader and earlier commenters.
+// Alerts never carry the file name, the same as upload alerts.
+ctx.onFileComment = ({ user, file, body, commentId }) => {
+  const url = `/media/${file.id}#c${commentId}`;
+  const parsed = mentions.parse(body);
+  const got = new Set();
+  for (const [id, why] of mentions.targets(parsed, user.id)) {
+    for (const uid of notifier.notify({ to: [id], type: 'mention', actor: user.id, title: `${mentions.titleFor(user.display_name, why)} on a ${fileWord(file)}`, body: snippet(body), url, ref: `filec:${commentId}`, urgent: true })) got.add(uid);
+  }
+  const others = q('SELECT DISTINCT user_id FROM file_comments WHERE file_id = ?').all(file.id).map((r) => r.user_id);
+  const to = [file.user_id, ...others].filter((id) => id !== user.id && !got.has(id));
+  notifier.notify({
+    to, type: 'reply', actor: user.id, url, ref: `file:${file.id}`, merge: true, pushEvery: 60_000,
+    title: (n) => (n > 1 ? `${n} new comments on a ${fileWord(file)}` : `${user.display_name} commented on ${file.user_id === user.id ? 'their' : 'a'} ${fileWord(file)}`),
+    body: `${user.display_name}: ${snippet(body, 120)}`,
+  });
+};
+// A reaction on your photo: one quiet, merged alert to the uploader (never a push storm).
+ctx.onFileReaction = ({ user, file, emoji }) => {
+  if (file.user_id === user.id) return;
+  notifier.notify({
+    to: [file.user_id], type: 'reply', actor: user.id, url: `/media/${file.id}`, ref: `filereact:${file.id}`, merge: true, pushEvery: 30 * 60_000,
+    title: (n) => (n > 1 ? `${n} reactions on your ${fileWord(file)}` : `${user.display_name} reacted ${emoji} to your ${fileWord(file)}`), body: '',
+  });
+};
 // A poll closed (by hand or by its deadline): the person who made it and everyone who voted hear the result.
 polls.hooks.closed.push((pollId) => {
   try {

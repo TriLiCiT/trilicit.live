@@ -6,6 +6,18 @@ Every family member has their own account. The admin invites each person with a 
 and they pick their own username and password. Display names are set by the admin and are unique,
 so nobody can post as someone else, and every post, upload and message is tied to the account that made it.
 
+**Photo/Vid & Files:** folders with an emoji, a one-line description and a cover photo; folders can be moved inside
+each other and downloaded as a .zip. Press **☑ Select** to pick many files and folders at once and move, star,
+re-caption, download (.zip) or delete them together (Shift + click picks a range). Photos and videos get favorites (★),
+emoji reactions, comments with @mentions, a slideshow, arrow-key / swipe browsing and a share button. Uploads show
+previews you can remove before sending, take pasted pictures, keep the structure of a whole uploaded folder, and send
+big uploads in parts with a progress line, time left and Cancel.
+
+**Forum:** NEW markers and "jump to new", mark everything read, follow or mute a thread, edit posts and rename threads,
+quote replies, emoji reactions, view counts, sorting and paging, search across titles and posts, and **☑ Select** on a
+board to mark read, follow, mute, pin, lock, move or delete many threads at once. A board can be set so only admins start
+threads (an announcements board) while everyone can still reply.
+
 ## Run it locally
 
 Needs Node.js 22.13 or newer (uses the built-in `node:sqlite`, no database server needed).

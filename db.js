@@ -188,6 +188,80 @@ function migrate(db) {
   if (forum) db.prepare('UPDATE files SET folder_id = ? WHERE folder_id IS NULL AND post_id IS NOT NULL').run(forum.id);
 
   migrateSocial(db);
+  migrateExtras(db);
+}
+
+// ---- Folder looks, favorites, photo comments and likes, forum reactions, unread markers and follows ----
+function migrateExtras(db) {
+  // Folders: an emoji, one line about it, and a cover picture
+  addColumn(db, 'folders', 'icon', "TEXT NOT NULL DEFAULT ''");
+  addColumn(db, 'folders', 'description', "TEXT NOT NULL DEFAULT ''");
+  addColumn(db, 'folders', 'cover_id', 'INTEGER REFERENCES files(id) ON DELETE SET NULL');
+
+  // Forum: edited posts, views, and boards where only admins start threads
+  addColumn(db, 'posts', 'edited_at', 'INTEGER');
+  addColumn(db, 'threads', 'views', 'INTEGER NOT NULL DEFAULT 0');
+  addColumn(db, 'boards', 'admin_only', 'INTEGER NOT NULL DEFAULT 0');
+  addColumn(db, 'users', 'forum_seen_at', 'INTEGER NOT NULL DEFAULT 0'); // "mark everything read"
+
+  db.exec(`
+    -- Each member's own starred files.
+    CREATE TABLE IF NOT EXISTS file_favs (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, file_id)
+    );
+    CREATE INDEX IF NOT EXISTS file_favs_file ON file_favs(file_id);
+
+    -- Emoji reactions on a photo, video or file.
+    CREATE TABLE IF NOT EXISTS file_reactions (
+      file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      emoji TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (file_id, user_id, emoji)
+    );
+
+    -- Comments under a photo, video or file.
+    CREATE TABLE IF NOT EXISTS file_comments (
+      id INTEGER PRIMARY KEY,
+      file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      body TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      edited_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS file_comments_file ON file_comments(file_id, id);
+
+    -- Emoji reactions on forum posts.
+    CREATE TABLE IF NOT EXISTS post_reactions (
+      post_id INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      emoji TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (post_id, user_id, emoji)
+    );
+
+    -- How far each member has read in each forum thread.
+    CREATE TABLE IF NOT EXISTS thread_reads (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      thread_id INTEGER NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+      last_post_id INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (user_id, thread_id)
+    );
+
+    -- Threads a member follows (alerts for every reply) or muted (no reply alerts).
+    CREATE TABLE IF NOT EXISTS thread_follows (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      thread_id INTEGER NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+      mode TEXT NOT NULL,                  -- follow | mute
+      PRIMARY KEY (user_id, thread_id)
+    );
+    CREATE INDEX IF NOT EXISTS thread_follows_thread ON thread_follows(thread_id);
+  `);
+  // Threads from before "new" markers existed count as read, so nobody opens the forum to a wall of NEW.
+  db.prepare("INSERT OR IGNORE INTO meta (key, value) VALUES ('forum_unread_since', ?)").run(Date.now());
 }
 
 // ---- Profiles, notifications, forum boards, polls, chat threads and groups ----
