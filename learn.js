@@ -28,6 +28,12 @@ export const LEARN_PROJECTS = [
   {
     slug: 'terminal-options', repo: 'TriLiCiT/Terminal-Options', name: 'Terminal-Options',
     blurb: 'Linux, Arch and WSL terminal commands, with every option explained in depth.',
+    // Optional download button. GitHub Actions in that repo rebuilds this file on every push to main.
+    app: {
+      label: 'Get the Android app',
+      url: 'https://github.com/TriLiCiT/Terminal-Options/releases/download/app-main/Command-Galaxy.apk',
+      note: 'Command Galaxy for Android 8 or newer. Works offline and saves your progress.',
+    },
   },
   {
     slug: 'git-commands', repo: 'TriLiCiT/Git-Commands', name: 'Git-Commands',
@@ -428,6 +434,10 @@ export function mountLearn(app, { dataDir }) {
         <a class="learn-gh" href="${esc(repoUrl)}" rel="noopener">View on GitHub</a>
       </header>
       <p class="learn-p-blurb">${esc(p.blurb)}</p>
+      ${p.app ? `<div class="learn-app">
+        <a class="btn learn-app-btn" href="${esc(p.app.url)}"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="2.5" width="12" height="19" rx="2.6"/><path d="M12 7v6.5M9.2 10.8 12 13.6l2.8-2.8M10.5 18.3h3"/></svg>${esc(p.app.label)}</a>
+        <p>${esc(p.app.note)}</p>
+      </div>` : ''}
       ${body}
     </section>`;
   }

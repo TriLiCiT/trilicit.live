@@ -28,6 +28,13 @@
 .learn-gh { font-family: var(--mono); font-size: .85rem; }
 .learn-p-blurb { margin: .4rem 0 1rem; color: var(--muted); }
 
+/* a guide's app download (LEARN_PROJECTS[].app) */
+.learn-app { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; margin: -.2rem 0 1.1rem; }
+.learn-app p { margin: 0; color: var(--muted); font-size: .9rem; }
+.learn-app-btn { display: inline-flex; align-items: center; gap: .5em; color: var(--cyan); border-color: rgba(47, 210, 122, .6); background: var(--accent-soft); }
+.learn-app-btn:hover { background: rgba(47, 210, 122, .18); }
+.learn-app-btn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
 .learn-versions { list-style: none; margin: 0; padding: 0; display: grid; gap: .7rem; }
 .learn-version {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .4rem 1rem;
