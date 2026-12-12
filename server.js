@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDb } from './db.js';
-import { esc, when, avatar, nameTag, layout, brand, setDirectory, SITE_NAME } from './views.js';
+import { esc, when, avatar, nameTag, layout, brand, setDirectory, SITE_NAME, shortName } from './views.js';
 import { mountFiles } from './files.js';
 import { mountChat, chatSnippet } from './chatapi.js';
 import { mountProfile } from './profile.js';
@@ -485,7 +485,7 @@ function adminPage(req, { link = '', linkFor = '', error = '' } = {}) {
             <td class="actions">
               <details><summary class="btn small">Manage</summary>
                 <div class="menu">
-                  <form method="post" action="/admin/user/${u.id}/rename" class="row">${csrfField(req)}<input name="display_name" maxlength="40" value="${esc(u.display_name)}"><button class="btn small">Rename</button></form>
+                  <form method="post" action="/admin/user/${u.id}/rename" class="row">${csrfField(req)}<input name="display_name" maxlength="40" aria-label="Display name" value="${esc(u.display_name)}"><button class="btn small">Rename</button></form>
                   <form method="post" action="/admin/user/${u.id}/reset">${csrfField(req)}<button class="btn small">Make password reset link</button></form>
                   ${u.id !== req.user.id ? `
                   <form method="post" action="/admin/user/${u.id}/${u.disabled ? 'enable' : 'disable'}" ${u.disabled ? '' : 'data-confirm="Block this account? They will be signed out and cannot sign in until you unblock them. Their posts stay."'}>${csrfField(req)}<button class="btn small ${u.disabled ? '' : 'danger'}">${u.disabled ? 'Unblock' : 'Block account'}</button></form>
@@ -579,13 +579,16 @@ mountProfile(app, ctx, F);
 app.get('/', (req, res) => {
   const threads = q(`SELECT t.*, u.display_name AS author, (SELECT COUNT(*) FROM posts p WHERE p.thread_id = t.id) - 1 AS replies
                      FROM threads t JOIN users u ON u.id = t.user_id ORDER BY last_activity DESC LIMIT 5`).all();
-  const latest = q("SELECT * FROM files WHERE kind IN ('photo','video') AND is_private = 0 AND live_of IS NULL ORDER BY id DESC LIMIT 8").all();
+  const latest = q("SELECT * FROM files WHERE kind IN ('photo','video') AND is_private = 0 AND live_of IS NULL ORDER BY id DESC LIMIT 12").all();
   const recentAlbums = q(`SELECT a.*, (SELECT COUNT(*) FROM album_items ai JOIN files f ON f.id = ai.file_id WHERE ai.album_id = a.id AND f.live_of IS NULL) AS n FROM albums a
                           ORDER BY COALESCE(NULLIF(a.event_date, ''), date(a.created_at / 1000, 'unixepoch')) DESC, a.id DESC LIMIT 4`).all();
   const chat = q('SELECT c.*, u.display_name AS author FROM chat c JOIN users u ON u.id = c.user_id WHERE c.deleted = 0 AND c.thread_root IS NULL ORDER BY c.id DESC LIMIT 4').all().reverse();
   const mentions = q('SELECT COUNT(*) AS n FROM chat_mentions m JOIN chat c ON c.id = m.chat_id WHERE m.user_id = ? AND m.chat_id > ? AND c.deleted = 0').get(req.user.id, q('SELECT mention_read FROM users WHERE id = ?').get(req.user.id).mention_read).n;
   const online = onlineNames().filter((n) => n !== req.user.display_name);
-  const first = req.user.display_name.split(' ')[0];
+  const first = shortName(req.user.display_name);
+  // Photo of the week (and Throwback Thursday) are half-width cards; the albums card fills the gap beside an odd one.
+  const photoCards = ctx.photoCards ? ctx.photoCards(req) : '';
+  const halfCards = (photoCards.match(/<section class="card(?![^"]*\bwide\b)/g) || []).length;
   res.send(page(req, {
     title: 'Home', active: 'home', body: `
     <section class="hello">
@@ -611,10 +614,10 @@ app.get('/', (req, res) => {
       </section>
       <section class="card wide">
         <div class="card-head"><h2>Latest photos &amp; videos</h2><a href="/media" class="btn small">Upload</a></div>
-        ${latest.length ? `<div class="tiles">${latest.map((f) => fileTile(f)).join('')}</div>` : '<p class="muted">No photos yet.</p>'}
+        ${latest.length ? `<div class="tiles home-tiles">${latest.map((f) => fileTile(f)).join('')}</div>` : '<p class="muted">No photos yet.</p>'}
       </section>
-      ${ctx.photoCards ? ctx.photoCards(req) : ''}
-      ${recentAlbums.length ? `<section class="card wide">
+      ${photoCards}
+      ${recentAlbums.length ? `<section class="card${halfCards % 2 ? '' : ' wide'}">
         <div class="card-head"><h2>🎉 Event albums</h2><a href="/albums" class="btn small">All albums</a></div>
         <div class="album-grid small">${recentAlbums.map((a) => { const c = albums.coverOf(a); return `<a class="album-card" href="/albums/${a.id}"><span class="album-cover">${c ? `<img src="${photos.thumbUrl(c)}" alt="" loading="lazy">` : `<span class="album-empty">${esc(a.icon || '🎉')}</span>`}</span><span class="album-info"><b>${esc(a.icon)} ${esc(a.name)}</b><span class="muted small">${a.n} item${a.n === 1 ? '' : 's'}</span></span></a>`; }).join('')}</div>
       </section>` : ''}

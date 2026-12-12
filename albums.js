@@ -4,7 +4,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { esc, when, bytes, avatar, nameTag, layout, SITE_NAME } from './views.js';
+import { esc, when, bytes, avatar, nameTag, layout, SITE_NAME, shortName } from './views.js';
 import { lbAttrs } from './photos.js';
 
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
@@ -126,7 +126,7 @@ export function mountAlbums(app, ctx, F, P) {
     ${req.query.ok === 'added' ? `<p class="ok">Added ${Number(req.query.n) || 0} to the album.</p>` : ''}${req.query.ok === 'removed' ? `<p class="ok">Removed ${Number(req.query.n) || 0} from the album (they are still in Photo/Vid &amp; Files).</p>` : ''}${req.query.ok === 'saved' ? '<p class="ok">Album saved.</p>' : ''}${req.query.ok === 'cover' ? '<p class="ok">Album cover set.</p>' : ''}
     ${canAdd(req, a) ? uploadFormHtml(req, { albumId: a.id, show: req.query.upload === '1' || (!items.length && !by), title: `Add your photos to ${a.name}` }) : '<p class="muted small">Only the person who made this album can add to it.</p>'}
     <div class="files-bar">
-      <span class="row people-chips">${people.length > 1 ? `<a class="chip${by ? '' : ' on'}" href="/albums/${a.id}${sort !== 'story' ? `?sort=${sort}` : ''}">Everyone</a>${people.map((p) => `<a class="chip${by === p.id ? ' on' : ''}" href="/albums/${a.id}?${new URLSearchParams({ by: p.id, ...(sort !== 'story' ? { sort } : {}) })}">${avatar(p.display_name, 'sm')} ${esc(p.display_name.split(' ')[0])} <span class="muted">${p.n}</span></a>`).join('')}` : ''}</span>
+      <span class="row people-chips">${people.length > 1 ? `<a class="chip${by ? '' : ' on'}" href="/albums/${a.id}${sort !== 'story' ? `?sort=${sort}` : ''}">Everyone</a>${people.map((p) => `<a class="chip${by === p.id ? ' on' : ''}" href="/albums/${a.id}?${new URLSearchParams({ by: p.id, ...(sort !== 'story' ? { sort } : {}) })}">${avatar(p.display_name, 'sm')} ${esc(shortName(p.display_name))} <span class="muted">${p.n}</span></a>`).join('')}` : ''}</span>
       <span class="row">
         ${items.length ? '<button type="button" class="btn small" data-select-mode aria-pressed="false">☑ Select</button>' : ''}
         ${slides ? '<button type="button" class="btn small" data-slideshow>▶ Slideshow</button>' : ''}

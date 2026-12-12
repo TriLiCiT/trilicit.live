@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import multer from 'multer';
-import { esc, when, bytes, avatar, nameTag, fullTime } from './views.js';
+import { esc, when, bytes, avatar, nameTag, fullTime, shortName } from './views.js';
 import { emojiOk } from './chatapi.js';
 import { inspectImage } from './imageinfo.js';
 import { SWATCHES, luminance, colorOk, FONTS, EFFECTS, cleanLook, lookOf } from './looks.js';
@@ -223,7 +223,7 @@ export function mountProfile(app, ctx, F) {
       chats: q('SELECT COUNT(*) AS n FROM chat WHERE user_id = ? AND deleted = 0').get(u.id).n,
     };
     const recent = q("SELECT f.*, ? AS uploader FROM files f WHERE f.user_id = ? AND f.is_private = 0 AND f.live_of IS NULL AND f.kind IN ('photo','video') ORDER BY f.created_at DESC, f.id DESC LIMIT 8").all(u.display_name, u.id);
-    const first = u.display_name.split(' ')[0];
+    const first = shortName(u.display_name);
     const P = ctx.profileParts ? ctx.profileParts(req, u) : { wrapClass: 'profile-page', style: '', banner: '', story: '', song: '', top8: '', wall: '' };
     res.send(page(req, {
       title: u.display_name, active: 'family', body: `
@@ -237,7 +237,7 @@ export function mountProfile(app, ctx, F) {
         ${u.status_emoji || u.status_text ? `<p class="status">${esc(u.status_emoji)} ${esc(u.status_text)}</p>` : ''}
         ${online(u) ? '<p><span class="live">●</span> Here right now</p>' : ''}
         ${u.bio ? `<p class="bio-full">${esc(u.bio).replace(/\n/g, '<br>')}</p>` : '<p class="muted">No bio yet.</p>'}
-        <p class="muted small">Joined ${fullTime(u.created_at, 'date')}${u.birthday ? ` · 🎂 ${esc(new Date(Date.UTC(2000, Number(u.birthday.slice(-5, -3)) - 1, Number(u.birthday.slice(-2)))).toLocaleDateString('en-US', { month: 'long', day: 'numeric', timeZone: 'UTC' }))}` : ''}</p>
+        <p class="muted small">Joined ${fullTime(u.created_at, 'date')}${u.birthday ? ` · <span class="nowrap">🎂 ${esc(new Date(Date.UTC(2000, Number(u.birthday.slice(-5, -3)) - 1, Number(u.birthday.slice(-2)))).toLocaleDateString('en-US', { month: 'long', day: 'numeric', timeZone: 'UTC' }))}</span>` : ''}</p>
         <div class="row">${P.story}
         ${u.id === req.user.id ? '<a class="btn small primary" href="/account">Edit my profile</a><a class="btn small" href="/account#page">🎨 Page look, song &amp; Top 8</a>' : ''}</div>
         ${u.id !== req.user.id && !u.disabled ? `

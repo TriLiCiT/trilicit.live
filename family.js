@@ -1,6 +1,6 @@
 // Family life: the calendar (events with RSVPs and potluck sign-ups, birthdays, anniversaries and other yearly dates,
 // with reminders on the day), the recipe book, and the family tree.
-import { esc, when, avatar, nameTag } from './views.js';
+import { esc, when, avatar, nameTag, shortName } from './views.js';
 import { richWithMentions } from './mentions.js';
 import { snippet } from './notify.js';
 import { utcToLocal, addDays, localToUtc, validTz } from './sms-time.js';
@@ -52,7 +52,7 @@ export function mountFamily(app, ctx, F, { notifier, mentions }) {
     }
     return out.sort((a, b) => a.date.localeCompare(b.date) || (a.kind === 'event') - (b.kind === 'event') || (a.time || '').localeCompare(b.time || ''));
   }
-  const itemLine = (it, { date = false } = {}) => `<a class="cal-item cal-${it.kind}" href="${it.href}">${esc(it.icon)} ${it.time ? `<b>${fmtTime(it.time)}</b> ` : ''}${esc(it.title)}${it.extra ? ` <span class="muted">(${esc(it.extra)})</span>` : ''}${date ? ` <span class="muted small">· ${fmtDay(it.date, { weekday: 'short', month: 'short', day: 'numeric' })}</span>` : ''}</a>`;
+  const itemLine = (it, { date = false } = {}) => `<a class="cal-item cal-${it.kind}" href="${it.href}" title="${esc(it.title)}"><span class="cal-ic">${esc(it.icon)}</span> ${it.time ? `<b>${fmtTime(it.time)}</b> ` : ''}${esc(it.title)}${it.extra ? ` <span class="muted">(${esc(it.extra)})</span>` : ''}${date ? ` <span class="muted small">· ${fmtDay(it.date, { weekday: 'short', month: 'short', day: 'numeric' })}</span>` : ''}</a>`;
 
   // ---------- Home: today's banner and what is coming up ----------
   ctx.todayBanner = (req) => {
@@ -336,7 +336,7 @@ export function mountFamily(app, ctx, F, { notifier, mentions }) {
       q("INSERT INTO meta (key, value) VALUES ('cal_reminded', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key);
       for (const it of itemsBetween(l.date, l.date)) {
         if (it.kind === 'birthday') {
-          notifier.notify({ to: everyoneBut(it.user_id), type: 'calendar', title: `🎂 Today is ${it.name}'s birthday!`, body: `${it.extra ? `${it.name.split(' ')[0]} ${it.extra}. ` : ''}Write on their wall.`, url: it.href, ref: `bday:${it.user_id}:${l.date}` });
+          notifier.notify({ to: everyoneBut(it.user_id), type: 'calendar', title: `🎂 Today is ${it.name}'s birthday!`, body: `${it.extra ? `${shortName(it.name)} ${it.extra}. ` : ''}Write on their wall.`, url: it.href, ref: `bday:${it.user_id}:${l.date}` });
           notifier.notify({ to: [it.user_id], type: 'calendar', title: '🎉 Happy birthday from the family!', body: 'Have a great day.', url: `/family/${it.user_id}#wall`, ref: `bdayme:${l.date}` });
         } else if (it.kind === 'event') {
           if (it.date !== it.event.start_date) continue;
@@ -468,11 +468,21 @@ export function mountFamily(app, ctx, F, { notifier, mentions }) {
     const photo = savePhoto(req) || (req.body.clear_photo === '1' ? null : old.photo_id);
     q('UPDATE recipes SET title = ?, source = ?, servings = ?, prep_mins = ?, cook_mins = ?, ingredients = ?, steps = ?, notes = ?, tags = ?, photo_id = ?, updated_at = ? WHERE id = ?')
       .run(r.title, r.source, r.servings, r.prep_mins, r.cook_mins, r.ingredients, r.steps, r.notes, r.tags, photo, now(), old.id);
+    if (old.photo_id && old.photo_id !== photo) dropRecipePhoto(old.photo_id, req.user.id);
     res.redirect(`/recipes/${old.id}`);
   });
+  // A recipe's own photo (uploaded with the recipe, in "Recipe photos") goes when the recipe stops using it,
+  // unless someone moved it to another folder or another recipe uses it.
+  function dropRecipePhoto(fileId, actorId) {
+    const f = q('SELECT * FROM files WHERE id = ?').get(fileId);
+    if (!f || f.folder_id !== F.systemFolder('recipes')) return;
+    if (q('SELECT 1 FROM recipes WHERE photo_id = ?').get(fileId)) return;
+    F.deleteFileRow(f, actorId, 'recipe photo no longer used');
+  }
   app.post('/recipes/:id(\\d+)/delete', (req, res) => {
     const r = recipeById(req.params.id); if (!r || !canDelete(req, r.created_by)) return res.status(403).send('Only the person who added the recipe (or an admin) can delete it.');
     q('DELETE FROM recipes WHERE id = ?').run(r.id);
+    if (r.photo_id) dropRecipePhoto(r.photo_id, req.user.id);
     audit(req.user.id, 'recipe_delete', r.id, { title: r.title });
     res.redirect('/recipes');
   });
@@ -600,7 +610,7 @@ export function mountFamily(app, ctx, F, { notifier, mentions }) {
       <div><button class="btn primary">Save</button></div>
     </form>
     <form class="card stack" method="post" action="/family/tree">${csrfField(req)}<input type="hidden" name="child_of" value="${p.id}"><input type="hidden" name="back" value="${p.id}">
-      <h2>Add a child of ${esc(p.name.split(' ')[0])}</h2>
+      <h2>Add a child of ${esc(shortName(p.name))}</h2>
       <div class="grid-2"><label>Name<input name="name" required maxlength="80"></label><label>Born (optional)<input name="born" maxlength="40"></label></div>
       <p class="muted small">${partners.length ? `${esc(person(partners[0])?.name || '')} is added as the other parent. You can change that on the child's page.` : ''}</p>
       <div><button class="btn small">Add child</button></div>
@@ -618,6 +628,7 @@ export function mountFamily(app, ctx, F, { notifier, mentions }) {
     setParents(p.id, [Number(req.body.parent1), Number(req.body.parent2)]);
     addPartner(p.id, Number(req.body.partner));
     for (const x of [].concat(req.body.unpartner || []).map(Number)) q('DELETE FROM tree_partners WHERE (a = ? AND b = ?) OR (a = ? AND b = ?)').run(p.id, x, x, p.id);
+    audit(req.user.id, 'tree_edit', p.id, { name });
     res.redirect(`/family/tree/${p.id}`);
   });
   app.post('/family/tree/:id(\\d+)/delete', (req, res) => {

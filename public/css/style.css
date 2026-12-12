@@ -1055,7 +1055,9 @@ img.lb-media { cursor: zoom-in; }
 .cal-below { margin-top: 1rem; }
 @media (max-width: 720px) {
   .cal-cell { min-height: 3.6rem; padding: .2rem; }
-  .cal-cell .cal-item { font-size: 0; padding: 0; height: 6px; border-radius: 3px; border-left-width: 0; }
+  .cal-cell { gap: 1px; }
+  .cal-cell .cal-item { font-size: 0; padding: 1px 0; border-radius: 5px; border-left-width: 0; text-align: center; white-space: nowrap; }
+  .cal-cell .cal-item .cal-ic { font-size: .78rem; line-height: 1.2; }
   .cal-dow { font-size: .62rem; }
 }
 .event-head { display: flex; gap: 1rem; align-items: flex-start; }
@@ -1115,3 +1117,30 @@ img.lb-media { cursor: zoom-in; }
 .tree-card.passed { opacity: .85; border-style: dashed; }
 .tree-card img { width: 3.4rem; height: 3.4rem; border-radius: 50%; object-fit: cover; }
 .tree-initial { width: 3.4rem; height: 3.4rem; border-radius: 50%; display: grid; place-items: center; background: var(--bg-2); font: 700 1.3rem var(--mono); color: var(--muted); }
+
+/* ---------- polish pass ---------- */
+.nowrap { white-space: nowrap; }
+/* Home: one or two tidy rows of the newest photos */
+@media (min-width: 900px) { .home-tiles { grid-template-columns: repeat(6, minmax(0, 1fr)); } }
+@media (min-width: 600px) and (max-width: 899px) { .home-tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+@media (max-width: 599px) { .home-tiles > :nth-child(n+7) { display: none; } }
+/* Photo page: the less-used actions fold away */
+.more-actions { margin-top: .6rem; }
+.more-actions > summary { list-style: none; cursor: pointer; display: inline-flex; }
+.more-actions > summary::-webkit-details-marker { display: none; }
+.more-actions[open] > summary { margin-bottom: .6rem; }
+.more-body { display: flex; flex-direction: column; gap: .6rem; padding: .7rem; border: 1px dashed var(--line); border-radius: 12px; }
+.more-body > form, .more-body > details { margin: 0; }
+.more-body .file-more { gap: .5rem; }
+/* A video the browser cannot play (some iPhone videos in Chrome) gets an icon instead of a blank square */
+.vid-broken { display: grid; place-items: center; background: var(--bg-2); font-size: 2.2rem; aspect-ratio: 1; width: 100%; height: 100%; color: var(--muted); }
+.vid-broken small { display: block; font-size: .7rem; text-align: center; margin-top: .2rem; }
+/* Phones: buttons and links big enough for a thumb */
+@media (max-width: 700px) {
+  .me a, .link.small, button.link, .react-btn, .vm-speed { min-height: 36px; display: inline-flex; align-items: center; }
+  .link.small, button.link { padding: 0 .45rem; }
+  .react-btn { min-width: 40px; justify-content: center; }
+  .vm-speed { padding: 0 .6rem; }
+}
+.more-body .file-more, .more-body .manage { margin: 0; }
+.more-body .file-more { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }

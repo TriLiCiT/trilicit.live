@@ -557,7 +557,7 @@ export function mountFiles(app, ctx) {
         ${cur ? `<input type="hidden" name="folder" value="${cur.id}">` : ''}${kind ? `<input type="hidden" name="kind" value="${kind}">` : ''}${view === 'list' ? '<input type="hidden" name="view" value="list">' : ''}${fsort !== 'name' ? `<input type="hidden" name="fsort" value="${fsort}">` : ''}
         <input type="search" name="q" value="${esc(text)}" placeholder="Search names, captions, people…" maxlength="80" aria-label="Search files">
         <select name="sort" aria-label="Sort files by" data-autosubmit>${Object.entries(SORTS).map(([k, [label]]) => `<option value="${k}"${k === sortKey ? ' selected' : ''}>${label}</option>`).join('')}</select>
-        <button class="btn small">Go</button>
+        <button class="btn small">Search</button>
       </form>
       <span class="row">
         ${selectable ? '<button type="button" class="btn small" data-select-mode aria-pressed="false">☑ Select</button>' : ''}
@@ -952,6 +952,24 @@ export function mountFiles(app, ctx) {
     else viewer = `<div class="icon big">📄</div><p>${esc(f.original_name)}</p>`;
 
     const canCover = !f.is_private && f.kind === 'photo' && cur && !cur.kind && canEditFolder(req, cur);
+    // Less-used actions live under "More options" so the photo page is not a wall of buttons.
+    const moreHtml = [
+      `${canCover ? `<form method="post" action="/media/${f.id}/cover">${csrfField(req)}<button class="btn small"${cur.cover_id === f.id ? ' disabled' : ''}>${cur.cover_id === f.id ? '🖼 This is the folder cover' : '🖼 Use as folder cover'}</button></form>` : ''}`,
+      `${mine ? `<details class="manage"><summary class="btn small">✎ Rename or change caption</summary>
+          <form method="post" action="/media/${f.id}/edit" class="stack menu inline">${csrfField(req)}
+            <label>Name<input name="name" required maxlength="200" value="${esc(f.original_name)}"></label>
+            <label>Caption<input name="caption" maxlength="300" value="${esc(f.caption)}" placeholder="What's happening here?"></label>
+            <div><button class="btn small primary">Save</button></div></form></details>
+          <details class="manage"><summary class="btn small">📂 Move to another folder</summary>
+          <form method="post" action="/media/${f.id}/move" class="row menu inline">${csrfField(req)}<select name="folder_id" aria-label="Move to folder">${folderOptions(f.folder_id)}</select><button class="btn small">Move</button></form></details>` : ''}`,
+      `${!f.is_private && ['photo', 'video'].includes(f.kind) ? `<div class="row file-more">
+          ${ctx.albumOptions && ctx.albumOptions(req) ? `<form method="post" action="/media/bulk" class="row">${csrfField(req)}<input type="hidden" name="back" value="/media/${f.id}"><input type="hidden" name="ids" value="${f.id}"><select name="to_album" aria-label="Album">${ctx.albumOptions(req)}</select><button class="btn small" name="action" value="album">➕ Add to album</button></form>` : ''}
+          ${mine ? (f.lat != null ? `<form method="post" action="/media/${f.id}/map">${csrfField(req)}<button class="btn small" title="Take it off the family map">🗺️ Take off the map</button></form>` : !f.loc_clean ? `<form method="post" action="/media/${f.id}/map">${csrfField(req)}<input type="hidden" name="on" value="1"><button class="btn small" title="Uses the location inside the file, rounded to about 1 km">🗺️ Put on the map</button></form>` : '') : ''}
+          ${mine && !f.loc_clean ? `<form method="post" action="/media/${f.id}/unlocate" data-confirm="Remove the GPS location from inside this file? The picture itself does not change.">${csrfField(req)}<button class="btn small">📍 Remove location from the file</button></form>` : ''}
+          ${f.kind === 'photo' ? `<form method="post" action="/media/${f.id}/profile" class="row">${csrfField(req)}<select name="as" aria-label="Where on my profile"><option value="header">as my profile header</option><option value="back">as my profile background</option></select><button class="btn small">🧑 Use on my profile</button></form>` : ''}
+          ${req.user.is_admin === 1 ? `<form method="post" action="/media/${f.id}/potw">${csrfField(req)}<button class="btn small" title="Choose this as this week's photo of the week">👑 Photo of the week</button></form>` : ''}
+        </div>` : ''}`,
+    ].map((x) => x.trim()).filter(Boolean).join('\n');
     return page(req, {
       title: f.caption || f.original_name, active: 'media', body: `
     <div class="viewer-nav">
@@ -985,16 +1003,8 @@ export function mountFiles(app, ctx) {
           ${mine && f.original_stored ? `<form method="post" action="/media/${f.id}/revert" data-confirm="Undo every edit and go back to the original photo?">${csrfField(req)}<button class="btn">↺ Undo all edits</button></form>` : ''}
           ${mine && f.kind === 'video' && !f.is_private ? '<button type="button" class="btn" data-toggle="#trim-panel">✂️ Trim</button>' : ''}
           ${f.is_private ? `<form method="post" action="/media/${f.id}/lock">${csrfField(req)}<button class="btn">Lock it again</button></form>` : ''}
-          ${canCover ? `<form method="post" action="/media/${f.id}/cover">${csrfField(req)}<button class="btn"${cur.cover_id === f.id ? ' disabled' : ''}>${cur.cover_id === f.id ? '🖼 This is the folder cover' : '🖼 Use as folder cover'}</button></form>` : ''}
           ${mine ? `<form method="post" action="/media/${f.id}/delete" data-confirm="Delete this for everyone?${f.is_private ? ' A private file cannot be recovered.' : ''}">${csrfField(req)}<button class="btn danger">Delete</button></form>` : ''}</div>`}
         ${locked && mine ? `<div class="row"><form method="post" action="/media/${f.id}/delete" data-confirm="Delete this private file for everyone? It cannot be recovered.">${csrfField(req)}<button class="btn danger">Delete</button></form></div>` : ''}
-        ${mine ? `<details class="manage"><summary class="btn small">✎ Rename or change caption</summary>
-          <form method="post" action="/media/${f.id}/edit" class="stack menu inline">${csrfField(req)}
-            <label>Name<input name="name" required maxlength="200" value="${esc(f.original_name)}"></label>
-            <label>Caption<input name="caption" maxlength="300" value="${esc(f.caption)}" placeholder="What's happening here?"></label>
-            <div><button class="btn small primary">Save</button></div></form></details>
-          <details class="manage"><summary class="btn small">📂 Move to another folder</summary>
-          <form method="post" action="/media/${f.id}/move" class="row menu inline">${csrfField(req)}<select name="folder_id">${folderOptions(f.folder_id)}</select><button class="btn small">Move</button></form></details>` : ''}
         ${mine && f.kind === 'video' && !f.is_private ? `<form id="trim-panel" method="post" action="/media/${f.id}/trim" class="stack trim-panel" hidden data-trim-editor>${csrfField(req)}
           <p class="muted small">Pick the part to keep. Only that part plays on the site (and in slideshows); the full video stays downloadable.</p>
           <div class="trim-row"><label>Start <output data-out="start">0:00</output><input type="range" name="start" min="0" step="0.1" value="${Number(f.trim_start) || 0}"></label>
@@ -1003,13 +1013,7 @@ export function mountFiles(app, ctx) {
           <button type="button" class="btn small" data-trim-set="end">End at current spot</button></div>
           <div class="row"><button type="button" class="btn small" data-trim-preview>▶ Preview</button><button class="btn small primary">Save trim</button>${f.trim_start || f.trim_end ? '<button class="btn small" name="clear" value="1">Play the whole video again</button>' : ''}</div>
         </form>` : ''}
-        ${!f.is_private && ['photo', 'video'].includes(f.kind) ? `<div class="row file-more">
-          ${ctx.albumOptions && ctx.albumOptions(req) ? `<form method="post" action="/media/bulk" class="row">${csrfField(req)}<input type="hidden" name="back" value="/media/${f.id}"><input type="hidden" name="ids" value="${f.id}"><select name="to_album" aria-label="Album">${ctx.albumOptions(req)}</select><button class="btn small" name="action" value="album">➕ Add to album</button></form>` : ''}
-          ${mine ? (f.lat != null ? `<form method="post" action="/media/${f.id}/map">${csrfField(req)}<button class="btn small" title="Take it off the family map">🗺️ Take off the map</button></form>` : !f.loc_clean ? `<form method="post" action="/media/${f.id}/map">${csrfField(req)}<input type="hidden" name="on" value="1"><button class="btn small" title="Uses the location inside the file, rounded to about 1 km">🗺️ Put on the map</button></form>` : '') : ''}
-          ${mine && !f.loc_clean ? `<form method="post" action="/media/${f.id}/unlocate" data-confirm="Remove the GPS location from inside this file? The picture itself does not change.">${csrfField(req)}<button class="btn small">📍 Remove location from the file</button></form>` : ''}
-          ${f.kind === 'photo' ? `<form method="post" action="/media/${f.id}/profile" class="row">${csrfField(req)}<select name="as" aria-label="Where on my profile"><option value="header">as my profile header</option><option value="back">as my profile background</option></select><button class="btn small">🧑 Use on my profile</button></form>` : ''}
-          ${req.user.is_admin === 1 ? `<form method="post" action="/media/${f.id}/potw">${csrfField(req)}<button class="btn small" title="Choose this as this week's photo of the week">👑 Photo of the week</button></form>` : ''}
-        </div>` : ''}
+        ${moreHtml ? `<details class="more-actions"${req.query.more ? ' open' : ''}><summary class="btn small">⋯ More options</summary><div class="more-body">${moreHtml}</div></details>` : ''}
         ${f.is_private && owner ? `<details class="manage"><summary class="btn small">Change this file's password</summary>
           <form method="post" action="/media/${f.id}/password" class="stack menu inline">${csrfField(req)}
             <label>Current password<input type="password" name="current" required autocomplete="off"></label>
@@ -1156,6 +1160,7 @@ export function mountFiles(app, ctx) {
     thread_pin: 'Pinned a thread', thread_unpin: 'Unpinned a thread', thread_lock: 'Locked a thread', thread_unlock: 'Unlocked a thread', thread_move: 'Moved a thread', thread_rename: 'Renamed a thread', thread_delete: 'Deleted a thread',
     sms_number_on: 'Turned on texts', sms_number_off: 'Removed phone number', sms_schedule_add: 'Scheduled a text', sms_schedule_edit: 'Changed a scheduled text', sms_schedule_pause: 'Paused a scheduled text',
     sms_schedule_resume: 'Resumed a scheduled text', sms_schedule_delete: 'Deleted a scheduled text', sms_send_now: 'Sent a text now', sms_settings: 'Changed texting settings', sms_block: 'Changed who can schedule texts',
+    recipe_delete: 'Deleted a recipe', tree_edit: 'Changed the family tree',
   };
   const parse = (s) => { try { return JSON.parse(s) || {}; } catch { return {}; } };
   function describe(r) {
@@ -1176,6 +1181,8 @@ export function mountFiles(app, ctx) {
       case 'thread_rename': return `<i>${esc(d.from || '')}</i> → <b>${esc(d.title || '')}</b>`;
       case 'private_unlock': case 'private_unlock_failed': case 'private_password_change': return link(name);
       case 'profile_photo': return '';
+      case 'recipe_delete': return `<b>${esc(d.title || '')}</b>`;
+      case 'tree_edit': return `<a href="/family/tree/${Number(r.target_id)}">${esc(d.name || '')}</a>`;
       case 'board_add': return `<b>${esc(d.name)}</b>`;
       case 'board_edit': return d.from && d.from !== d.name ? `<i>${esc(d.from)}</i> → <b>${esc(d.name)}</b>` : `<b>${esc(d.name)}</b>`;
       case 'board_delete': return `<b>${esc(d.name)}</b>${d.moved ? ` <span class="muted">(${d.moved} thread${d.moved === 1 ? '' : 's'} moved to the main board)</span>` : ''}`;

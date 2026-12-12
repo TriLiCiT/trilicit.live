@@ -1,6 +1,9 @@
 // 24-hour stories: the row of circles on Home, adding to your story, and the full-screen viewer
 // (tap right for next, left for back, hold to pause, swipe down or ✕ to close).
 (() => {
+  // Short friendly name: first word, but "Aunt May" stays "Aunt May" (same rule as views.js shortName).
+  const SHORT_TITLES = /^(aunt|auntie|aunty|tia|tía|uncle|unc|tio|tío|grandma|grandpa|granny|grammy|gramma|grampa|gran|nana|nanna|papa|pop|pops|poppy|mama|momma|mom|mommy|dad|daddy|abuela|abuelo|cousin|cuz|big|lil|little|sister|sis|brother|bro|mr|mrs|ms|miss|dr|baby)\.?$/i;
+  const shortName = (n) => { const w = String(n || '').trim().split(/\s+/); return w.length > 1 && SHORT_TITLES.test(w[0]) ? `${w[0]} ${w[1]}` : w[0] || ''; };
   const CSRF = window.CSRF || document.querySelector('meta[name=csrf]')?.content || '';
   const PHOTO_MS = 5000;
   let people = [];
@@ -15,7 +18,7 @@
     if (row) {
       row.innerHTML = people.map((p) => {
         const seen = p.items.every((i) => i.seen);
-        return `<button type="button" class="story-person${seen ? ' seen' : ''}" data-story-user="${p.user_id}"><span class="story-circle" style="--h:${hue(p.name)}">${initials(p.name)}</span><span>${esc(p.mine ? 'You' : p.name.split(' ')[0])}</span></button>`;
+        return `<button type="button" class="story-person${seen ? ' seen' : ''}" data-story-user="${p.user_id}"><span class="story-circle" style="--h:${hue(p.name)}">${initials(p.name)}</span><span>${esc(p.mine ? 'You' : shortName(p.name))}</span></button>`;
       }).join('');
       document.getElementById('story-bar').classList.toggle('has-stories', people.length > 0);
     }

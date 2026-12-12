@@ -70,11 +70,19 @@ export function avatar(name, size = '') {
 }
 
 // A member's name in the color, font and effect they picked.
-export function nameTag(name) {
+// label: what to show (e.g. the short name); the look is found by the full name.
+export function nameTag(name, label = name) {
   const u = lookup(name);
-  if (!u) return esc(name);
+  if (!u) return esc(label);
   const l = lookOf(u);
-  return l.plain ? esc(name) : `<span class="${l.cls}"${l.style ? ` style="${l.style}"` : ''}>${esc(name)}</span>`;
+  return l.plain ? esc(label) : `<span class="${l.cls}"${l.style ? ` style="${l.style}"` : ''}>${esc(label)}</span>`;
+}
+
+// The short, friendly form of a name: the first word, but "Aunt May" stays "Aunt May" and "Big Mike" stays "Big Mike".
+const TITLES = /^(aunt|auntie|aunty|tia|tía|uncle|unc|tio|tío|grandma|grandpa|granny|grammy|gramma|grampa|gran|nana|nanna|papa|pop|pops|poppy|mama|momma|mom|mommy|dad|daddy|abuela|abuelo|cousin|cuz|big|lil|little|sister|sis|brother|bro|mr|mrs|ms|miss|dr|baby|uncle's|auntie's)\.?$/i;
+export function shortName(name) {
+  const w = String(name || '').trim().split(/\s+/);
+  return w.length > 1 && TITLES.test(w[0]) ? `${w[0]} ${w[1]}` : w[0] || '';
 }
 
 // An exact date and time. The server only knows UTC, so the page script (app.js) swaps in the viewer's

@@ -1,6 +1,9 @@
 // Family chat in the browser. Everything that came from another person is put on the page with
 // textContent / DOM calls (never innerHTML), so a message can never run code.
 (() => {
+  // Short friendly name: first word, but "Aunt May" stays "Aunt May" (same rule as views.js shortName).
+  const SHORT_TITLES = /^(aunt|auntie|aunty|tia|tía|uncle|unc|tio|tío|grandma|grandpa|granny|grammy|gramma|grampa|gran|nana|nanna|papa|pop|pops|poppy|mama|momma|mom|mommy|dad|daddy|abuela|abuelo|cousin|cuz|big|lil|little|sister|sis|brother|bro|mr|mrs|ms|miss|dr|baby)\.?$/i;
+  const shortName = (n) => { const w = String(n || '').trim().split(/\s+/); return w.length > 1 && SHORT_TITLES.test(w[0]) ? `${w[0]} ${w[1]}` : w[0] || ''; };
   const root = document.getElementById('chat');
   const box = document.getElementById('messages');
   const tview = document.getElementById('thread-view');
@@ -159,7 +162,7 @@
     const meta = el('div', 'meta');
     if (mine) meta.append(el('span', 'who', 'You')); else meta.append(nameEl(m));
     if (m.status) meta.append(el('span', '', m.status));
-    const time = el('time', '', fmtTime(m.created_at)); time.dateTime = new Date(m.created_at).toISOString();
+    const time = el('time', '', new Date(m.created_at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })); time.dateTime = new Date(m.created_at).toISOString();
     time.title = new Date(m.created_at).toLocaleString(undefined, { dateStyle: 'full', timeStyle: 'short' });
     meta.append(time);
     bubble.append(meta);
@@ -378,7 +381,7 @@
         rowEl.append(s);
       }
       if (list.length > 6) rowEl.append(el('span', 'seen-more', `+${list.length - 6}`));
-      if (id === ids.at(-1) && o.data.user_id === ME) rowEl.append(el('span', 'seen-label', list.length === 1 ? `Seen by ${list[0].name.split(' ')[0]}` : `Seen by ${list.length}`));
+      if (id === ids.at(-1) && o.data.user_id === ME) rowEl.append(el('span', 'seen-label', list.length === 1 ? `Seen by ${shortName(list[0].name)}` : `Seen by ${list.length}`));
       o.el.append(rowEl);
     }
   }

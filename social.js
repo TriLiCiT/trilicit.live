@@ -1,7 +1,7 @@
 // Profile pages, MySpace style: a wall people write on, a profile song, a Top 8, a theme (accent color, background,
 // header photo), the status board on Home, and 24-hour stories.
 import fs from 'node:fs';
-import { esc, when, avatar, nameTag } from './views.js';
+import { esc, when, avatar, nameTag, shortName } from './views.js';
 import { richWithMentions } from './mentions.js';
 import { snippet } from './notify.js';
 import { colorOk, SWATCHES } from './looks.js';
@@ -29,6 +29,8 @@ export function mountSocial(app, ctx, F, { notifier, mentions }) {
   const { q, now, tx, page, csrfField, canDelete, audit, refreshDirectory } = ctx;
   const photoOk = (id) => !!q("SELECT 1 FROM files WHERE id = ? AND kind = 'photo' AND is_private = 0").get(Number(id));
   const audioOk = (id) => !!q("SELECT 1 FROM files WHERE id = ? AND kind = 'audio' AND is_private = 0").get(Number(id));
+  // A theme whose header or background photo was deleted (or made private) just drops that picture.
+  const liveTheme = (u) => { const t = themeOf(u); if (t.header && !photoOk(t.header)) t.header = 0; if (t.back && !photoOk(t.back)) t.back = 0; return t; };
   const photoUrl = (id) => (ctx.photos ? ctx.photos.webUrl(q('SELECT * FROM files WHERE id = ?').get(id) || { id }) : `/f/${id}`);
 
   // ---------- what the profile page shows ----------
@@ -40,7 +42,7 @@ export function mountSocial(app, ctx, F, { notifier, mentions }) {
     const resolve = mentions.resolver();
     const comments = (pid) => q('SELECT w.*, a.display_name AS author FROM wall_posts w JOIN users a ON a.id = w.user_id WHERE w.parent_id = ? ORDER BY w.id').all(pid);
     const canRemove = (p) => canDelete(req, p.user_id) || u.id === req.user.id;
-    const first = u.display_name.split(' ')[0];
+    const first = shortName(u.display_name);
     return `<section class="card wall" id="wall">
       <h2>🧱 ${esc(first)}'s wall</h2>
       <form method="post" action="/family/${u.id}/wall" class="stack wall-form">${csrfField(req)}
@@ -79,8 +81,8 @@ export function mountSocial(app, ctx, F, { notifier, mentions }) {
     if (!ids.length) return u.id === req.user.id ? '<section class="card top8"><h2>⭐ Top 8</h2><p class="muted">Pick your Top 8 on <a href="/account#page">your account page</a>.</p></section>' : '';
     const people = ids.map((id) => q('SELECT id, display_name, disabled FROM users WHERE id = ?').get(id)).filter((p) => p && !p.disabled);
     if (!people.length) return '';
-    return `<section class="card top8"><h2>⭐ ${esc(u.display_name.split(' ')[0])}'s Top ${people.length}</h2>
-      <div class="top8-grid">${people.map((p, i) => `<a href="/family/${p.id}" class="top8-item"><span class="top8-rank">${i + 1}</span>${avatar(p.display_name, 'lg')}<span>${nameTag(p.display_name.split(' ')[0])}</span></a>`).join('')}</div></section>`;
+    return `<section class="card top8"><h2>⭐ ${esc(shortName(u.display_name))}'s Top 8</h2>
+      <div class="top8-grid">${people.map((p, i) => `<a href="/family/${p.id}" class="top8-item"><span class="top8-rank">${i + 1}</span>${avatar(p.display_name, 'lg')}<span>${nameTag(p.display_name, shortName(p.display_name))}</span></a>`).join('')}</div></section>`;
   }
 
   function storiesOf(uid, viewer) {
@@ -91,14 +93,14 @@ export function mountSocial(app, ctx, F, { notifier, mentions }) {
 
   // The bits the profile page (profile.js) puts together.
   ctx.profileParts = (req, u) => {
-    const t = themeOf(u);
+    const t = liveTheme(u);
     const style = [t.accent && `--p-accent:${t.accent}`, t.bg && `--p-bg:${t.bg}`, t.back && `--p-back:url(${photoUrl(t.back)})`].filter(Boolean).join(';');
     const live = storiesOf(u.id, req.user.id);
     return {
       wrapClass: `profile-page${t.back ? ' has-back' : ''}${t.bg ? ' has-bg' : ''}${t.accent ? ' has-accent' : ''}`,
       style,
       banner: t.header ? `<div class="profile-banner" style="background-image:url(${photoUrl(t.header)})" role="img" aria-label="Profile header picture"></div>` : '',
-      story: live.length ? `<button type="button" class="story-ring${live.every((s) => s.seen) ? ' seen' : ''}" data-story-user="${u.id}" title="See ${esc(u.display_name.split(' ')[0])}'s story">⭕ Story (${live.length})</button>` : '',
+      story: live.length ? `<button type="button" class="story-ring${live.every((s) => s.seen) ? ' seen' : ''}" data-story-user="${u.id}" title="See ${esc(shortName(u.display_name))}'s story">⭕ Story (${live.length})</button>` : '',
       song: songHtml(u),
       top8: top8Html(req, u),
       wall: wallHtml(req, u),
@@ -156,7 +158,7 @@ export function mountSocial(app, ctx, F, { notifier, mentions }) {
 
   // ---------- your profile page settings (account page) ----------
   ctx.profilePageForm = (req, u) => {
-    const t = themeOf(u);
+    const t = liveTheme(u);
     const top = top8Of(u);
     const members = q('SELECT id, display_name FROM users WHERE disabled = 0 AND id != ? ORDER BY display_name COLLATE NOCASE').all(u.id);
     const songs = q("SELECT id, original_name, caption FROM files WHERE kind = 'audio' AND is_private = 0 AND id NOT IN (SELECT file_id FROM chat WHERE voice_secs IS NOT NULL AND file_id IS NOT NULL) ORDER BY created_at DESC LIMIT 300").all();
@@ -188,7 +190,7 @@ export function mountSocial(app, ctx, F, { notifier, mentions }) {
   };
   app.post('/account/page', (req, res) => {
     const u = q('SELECT * FROM users WHERE id = ?').get(req.user.id);
-    const t = themeOf(u);
+    const t = liveTheme(u);
     const accent = colorOk(String(req.body.accent || '')) ? String(req.body.accent) : '';
     const bg = PROFILE_BGS.some(([c]) => c === req.body.bg) ? String(req.body.bg) : '';
     const theme = { accent, bg, header: req.body.clear_header === '1' ? 0 : t.header, back: req.body.clear_back === '1' ? 0 : t.back };
@@ -205,7 +207,7 @@ export function mountSocial(app, ctx, F, { notifier, mentions }) {
     const id = Number(req.params.id);
     if (!photoOk(id)) return res.status(400).send('Only photos that are not private can go on a profile.');
     const u = q('SELECT * FROM users WHERE id = ?').get(req.user.id);
-    const t = themeOf(u);
+    const t = liveTheme(u);
     if (req.body.as === 'back') t.back = id; else t.header = id;
     q('UPDATE users SET profile_theme = ? WHERE id = ?').run(JSON.stringify(t), u.id);
     res.redirect(`/family/${u.id}`);
@@ -221,7 +223,7 @@ export function mountSocial(app, ctx, F, { notifier, mentions }) {
         <input name="status_emoji" value="${esc(meU.status_emoji)}" maxlength="20" class="icon-in" placeholder="🙂" aria-label="Status emoji">
         <input name="status_text" value="${esc(meU.status_text)}" maxlength="60" placeholder="What are you up to?" class="grow" aria-label="Your status">
         <button class="btn small primary">Update</button></form>
-      ${people.length ? `<ul class="status-list">${people.map((p) => `<li><a href="/family/${p.id}">${avatar(p.display_name, 'sm')}</a><span><b>${nameTag(p.display_name.split(' ')[0])}</b> ${esc(p.status_emoji)} ${esc(p.status_text)}</span>${p.status_at ? `<span class="muted small">${when(p.status_at)}</span>` : ''}</li>`).join('')}</ul>` : '<p class="muted small">Nobody has a status yet. Be the first!</p>'}
+      ${people.length ? `<ul class="status-list">${people.map((p) => `<li><a href="/family/${p.id}">${avatar(p.display_name, 'sm')}</a><span><b>${nameTag(p.display_name, shortName(p.display_name))}</b> ${esc(p.status_emoji)} ${esc(p.status_text)}</span>${p.status_at ? `<span class="muted small">${when(p.status_at)}</span>` : ''}</li>`).join('')}</ul>` : '<p class="muted small">Nobody has a status yet. Be the first!</p>'}
     </section>`;
   };
   app.post('/status', (req, res) => {

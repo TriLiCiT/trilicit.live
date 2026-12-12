@@ -19,6 +19,32 @@ document.querySelectorAll('form[data-confirm]').forEach((f) => {
 
 document.querySelectorAll('select[data-autosubmit]').forEach((s) => s.addEventListener('change', () => s.form.submit()));
 
+// Some videos (often iPhone HEVC .mov files) cannot play in every browser. A thumbnail shows a 🎬 icon instead of a
+// blank square, and the main player says how to get the file.
+function videoCannotPlay(v) {
+  if (v.dataset.broken) return;
+  v.dataset.broken = '1';
+  if (v.id === 'main-video') {
+    const note = document.createElement('p');
+    note.className = 'muted small';
+    note.textContent = 'This browser cannot play this video. Download it to watch, or try it on a phone (iPhone videos play best in Safari).';
+    v.after(note);
+    return;
+  }
+  const box = document.createElement('span');
+  box.className = 'vid-broken';
+  box.innerHTML = '<span>🎬<small>Video</small></span>';
+  v.replaceWith(box);
+}
+document.addEventListener('error', (e) => { if (e.target instanceof HTMLVideoElement) videoCannotPlay(e.target); }, true);
+document.addEventListener('loadedmetadata', (e) => {
+  const v = e.target;
+  // Sound but no picture usually means the browser cannot decode the video track.
+  if (v instanceof HTMLVideoElement && !v.videoWidth && !v.closest('.chat, .voice')) setTimeout(() => { if (!v.videoWidth) videoCannotPlay(v); }, 400);
+}, true);
+// Videos that already failed before this script ran.
+document.querySelectorAll('video').forEach((v) => { if (v.error || (v.readyState >= 1 && !v.videoWidth && !v.closest('.chat, .voice'))) videoCannotPlay(v); });
+
 // Times come from the server in UTC. Show them in the viewer's own time zone.
 const TIME_FORMATS = {
   full: { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' },

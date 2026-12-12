@@ -11,7 +11,7 @@
 // five minutes, so a timer inside the app cannot be trusted on its own: a cron job in hPanel opens /cron/tick every minute
 // (see beat.js), and the app also catches up when it starts and when anyone visits.
 import crypto from 'node:crypto';
-import { SITE_NAME } from './views.js';
+import { SITE_NAME, shortName } from './views.js';
 import {
   validTz, utcToLocal, localToUtc, parseDate, parseTime, firstRun, nextRun, REPEATS, quietEndsAt, normalizeUsPhone, smsParts, cleanText, timeToMin,
 } from './sms-time.js';
@@ -280,7 +280,7 @@ export function createSms(ctx, { notifier, provider = createTwilio() }) {
     return rows;
   }
   // {name} is the member's name as the site shows it ("Aunt May"); {first} is just its first word. Names here often include a title, so {name} is the safer one.
-  const compose = (senderName, user, body) => `[${TAG}] ${senderName}: ${body.replaceAll('{name}', String(user.display_name)).replaceAll('{first}', String(user.display_name).split(' ')[0])}`;
+  const compose = (senderName, user, body) => `[${TAG}] ${senderName}: ${body.replaceAll('{name}', String(user.display_name)).replaceAll('{first}', shortName(String(user.display_name)))}`;
   const audienceLabel = (s) => {
     if (s.aud_kind === 'group') { const g = q('SELECT name FROM groups WHERE id = ?').get(Number(s.aud_ref)); return g ? `the ${g.name} group` : 'a group that was deleted'; }
     if (s.aud_kind === 'people') { const n = String(s.aud_ref).split(',').filter(Boolean).length; return `${n} chosen ${n === 1 ? 'person' : 'people'}`; }
