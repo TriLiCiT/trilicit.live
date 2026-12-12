@@ -133,31 +133,44 @@ export function mountChat(app, ctx, F, { mentions, notifier, discord, polls }) {
         <form id="search-form" class="row" role="search"><input type="search" id="search-input" maxlength="80" placeholder="Search messages or a person's name…" aria-label="Search chat"><button class="btn small primary">Search</button><button type="button" class="btn small" id="search-close" aria-label="Close search">✕</button></form>
         <div id="search-results" class="search-results" aria-live="polite"></div>
       </div>
-      <div id="thread-bar" class="thread-bar" hidden><button type="button" class="btn small" id="thread-back">← Back to chat</button><b>Thread</b><span id="thread-info" class="muted"></span></div>
-      <div id="messages" class="messages" aria-live="polite"><p class="muted center">Loading…</p></div>
-      <div id="thread-view" class="messages thread-view" hidden></div>
-      <button type="button" id="jump" class="jump" hidden>↓ New messages</button>
-      <div id="replybar" class="replybar" hidden><span>Replying to <b id="reply-name"></b>: <span id="reply-snip" class="muted"></span></span><button type="button" class="link" id="reply-cancel" aria-label="Cancel reply">✕</button></div>
-      <div id="attachbar" class="replybar" hidden><span>📎 <span id="attach-name"></span></span><button type="button" class="link" id="attach-cancel" aria-label="Remove attachment">✕</button></div>
-      <div id="recbar" class="recbar" hidden><span class="rec-dot" aria-hidden="true"></span><b id="rec-time">0:00</b><span class="muted small" id="rec-note">Recording… (up to 5 minutes)</span><span class="grow"></span><button type="button" class="btn small" id="rec-cancel">Cancel</button><button type="button" class="btn small primary" id="rec-send">Send ➤</button></div>
-      <div id="mention-pop" class="pop mention-pop" role="listbox" hidden></div>
-      <div id="emoji-pop" class="pop emoji-pop" hidden></div>
-      <div id="gif-pop" class="pop gif-pop" hidden></div>
-      <div id="poll-pop" class="pop poll-pop" hidden></div>
-      <form id="chat-form" class="chat-form" autocomplete="off">
-        <div class="tools">
-          <button type="button" class="tool" id="btn-emoji" title="Emoji" aria-label="Emoji">😀</button>
-          <button type="button" class="tool" id="btn-gif" title="GIF" aria-label="GIF">GIF</button>
-          <button type="button" class="tool" id="btn-poll" title="Make a poll" aria-label="Make a poll">📊</button>
-          <label class="tool" title="Send a picture or file" aria-label="Attach a file">📎<input type="file" id="chat-file" hidden></label>
-          <button type="button" class="tool" id="btn-voice" title="Record a voice message" aria-label="Record a voice message">🎤</button>
-        </div>
-        <textarea id="chat-input" rows="1" maxlength="${MAX_BODY}" placeholder="Write a message… (@ to mention)" title="Enter sends, Shift+Enter adds a new line. Type @ to mention someone, or : to find an emoji."></textarea>
-        <button class="btn primary" id="send">Send</button>
-      </form>
+      <div class="chat-body">
+        <section class="chat-main" id="chat-main" aria-label="Main chat">
+          <div class="list-wrap">
+            <div id="messages" class="messages" aria-live="polite"><p class="muted center">Loading…</p></div>
+            <button type="button" id="jump" class="jump" hidden>↓ New messages</button>
+          </div>
+          <button type="button" id="write-main" class="write-here" hidden>💬 Write in the main chat</button>
+          <div id="composer" class="composer">
+        <div id="replybar" class="replybar" hidden><span>Replying to <b id="reply-name"></b>: <span id="reply-snip" class="muted"></span></span><button type="button" class="link" id="reply-cancel" aria-label="Cancel reply">✕</button></div>
+        <div id="attachbar" class="replybar" hidden><span>📎 <span id="attach-name"></span></span><button type="button" class="link" id="attach-cancel" aria-label="Remove attachment">✕</button></div>
+        <div id="recbar" class="recbar" hidden><span class="rec-dot" aria-hidden="true"></span><b id="rec-time">0:00</b><span class="muted small" id="rec-note">Recording… (up to 5 minutes)</span><span class="grow"></span><button type="button" class="btn small" id="rec-cancel">Cancel</button><button type="button" class="btn small primary" id="rec-send">Send ➤</button></div>
+        <div id="mention-pop" class="pop mention-pop" role="listbox" hidden></div>
+        <div id="emoji-pop" class="pop emoji-pop" hidden></div>
+        <div id="gif-pop" class="pop gif-pop" hidden></div>
+        <div id="poll-pop" class="pop poll-pop" hidden></div>
+        <form id="chat-form" class="chat-form" autocomplete="off">
+          <div class="tools">
+            <button type="button" class="tool" id="btn-emoji" title="Emoji" aria-label="Emoji">😀</button>
+            <button type="button" class="tool" id="btn-gif" title="GIF" aria-label="GIF">GIF</button>
+            <button type="button" class="tool" id="btn-poll" title="Make a poll" aria-label="Make a poll">📊</button>
+            <label class="tool" title="Send a picture or file" aria-label="Attach a file">📎<input type="file" id="chat-file" hidden></label>
+            <button type="button" class="tool" id="btn-voice" title="Record a voice message" aria-label="Record a voice message">🎤</button>
+          </div>
+          <textarea id="chat-input" rows="1" maxlength="${MAX_BODY}" placeholder="Write a message… (@ to mention)" title="Enter sends, Shift+Enter adds a new line. Type @ to mention someone, or : to find an emoji."></textarea>
+          <button class="btn primary" id="send">Send</button>
+        </form>
+          </div>
+        </section>
+        <section class="thread-panel" id="thread-panel" hidden aria-label="Thread">
+          <div id="thread-bar" class="thread-bar"><button type="button" class="btn small" id="thread-back">← Back</button><b>🧵 Thread</b><span id="thread-info" class="muted"></span><button type="button" class="link thread-x" id="thread-close" title="Close the thread" aria-label="Close the thread">✕</button></div>
+          <div id="thread-view" class="messages thread-view"></div>
+          <button type="button" id="write-thread" class="write-here" hidden>🧵 Reply in this thread</button>
+        </section>
+      </div>
     </div>
     <script src="/static/js/emoji-picker.js" defer></script>
     <script src="/static/js/poll.js" defer></script>
+    <script src="/static/js/links.js" defer></script>
     <script src="/static/js/chat.js" defer></script>`,
     }));
   });

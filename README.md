@@ -38,6 +38,19 @@ play, pause or jump. Party chat, floating emoji reactions, who's watching, a Hom
 "🍿 Watch together" button on every video. YouTube plays in its privacy-enhanced player, allowed only on /watch pages.
 Paid streaming services (Netflix etc.) can't be synced in a website. A party nobody has open for 30 minutes ends itself.
 
+**Chat threads** open as a side panel next to the main chat on wide screens (the one message box moves to where
+you're writing; "Write in the main chat" / "Reply in this thread" switch it) and as a full-screen sub-chat on phones.
+On touch screens, tapping a message opens a menu (reactions, Reply, Reply in a thread, Copy link, Copy text, Delete).
+
+**Links** (links.js, public/js/links.js): web links work with or without http(s):// and open in a new tab; links to
+this site (full or just /forum/12) become a chip with the real name of the thread, photo, person, album, event, recipe
+or watch party. "🔗 Share link" buttons copy links to threads, posts, photos, profiles, albums, events and recipes.
+
+**Look and feel** (public/js/fx.js, public/js/starfield.js): buttons and menu items glow on hover (mouse only) and
+flash with a ripple when clicked or tapped; the header keeps six places plus a "More" menu and a menu under your
+picture; Photo/Vid folders are compact and the site's own folders fold away; a canvas starfield flies forward behind
+every page (warp on arrival and when clicking through, still for "pause animations"/reduced motion).
+
 **Safe deploys:** `npm test` (test/smoke.cjs) starts the site the way Hostinger does (with `require()`), makes an account,
 opens every page and uploads a photo. GitHub runs it on every push to `main`
 (.github/workflows/test-and-release.yml) and only copies code that passes to the `live` branch. **Hostinger deploys

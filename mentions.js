@@ -1,5 +1,6 @@
 // @mentions: members (@ray), ping groups (@cousins) and the special words (@everyone, @here, @admins).
 // Used by chat, the forum and the notification engine, so they all agree on who got pinged.
+import { LINK_SOURCE, linkHtml } from './links.js';
 
 export const RESERVED = ['everyone', 'here', 'admins'];
 export const isReserved = (s) => RESERVED.includes(String(s || '').toLowerCase());
@@ -41,17 +42,19 @@ export function parseMentions(body, resolve) {
 
 // Safe HTML for a forum post: links, @mentions and line breaks. Everything else is escaped.
 export function richWithMentions(text, resolve, esc, { meId = 0 } = {}) {
-  const re = /(https?:\/\/[^\s<]+[^\s<.,;:!?)\]'"])|(?<![\w@])@([a-z0-9._-]{1,24})/gi;
+  const re = new RegExp(`${LINK_SOURCE}|(?<![\\w@])@([a-z0-9._-]{1,24})`, 'gi');
   const s = String(text ?? '');
   let out = ''; let i = 0; let m;
   while ((m = re.exec(s))) {
     out += esc(s.slice(i, m.index));
     i = m.index + m[0].length;
-    if (m[1]) { const u = esc(m[1]); out += `<a href="${u}" target="_blank" rel="noopener noreferrer nofollow">${u}</a>`; continue; }
-    const hit = resolve(m[2]);
+    const kind = m[1] ? 1 : m[2] ? 2 : m[3] ? 3 : m[4] ? 4 : 0;
+    if (kind) { out += linkHtml(m[0], kind); continue; }
+    const name = m[5];
+    const hit = resolve(name);
     if (!hit) { out += esc(m[0]); continue; }
-    const used = m[2].slice(0, hit.len);
-    const rest = m[2].slice(hit.len);
+    const used = name.slice(0, hit.len);
+    const rest = name.slice(hit.len);
     let cls = 'mention'; let label;
     if (hit.kind === 'user') { label = `@${hit.user.display_name}`; if (hit.user.id === meId) cls += ' me'; }
     else if (hit.kind === 'group') { label = `@${hit.group.slug}`; cls += ' group'; }

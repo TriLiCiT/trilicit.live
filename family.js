@@ -1,6 +1,7 @@
 // Family life: the calendar (events with RSVPs and potluck sign-ups, birthdays, anniversaries and other yearly dates,
 // with reminders on the day), the recipe book, and the family tree.
 import { esc, when, avatar, nameTag, shortName } from './views.js';
+import { linkify } from './links.js';
 import { richWithMentions } from './mentions.js';
 import { snippet } from './notify.js';
 import { utcToLocal, addDays, localToUtc, validTz } from './sms-time.js';
@@ -438,7 +439,7 @@ export function mountFamily(app, ctx, F, { notifier, mentions }) {
     <article class="card recipe" data-recipe data-servings="${r.servings}">
       ${photo ? `<img class="recipe-hero" src="${ctx.photos ? ctx.photos.webUrl(photo) : `/f/${photo.id}`}" alt="${esc(r.title)}">` : ''}
       <h1>${esc(r.title)}</h1>
-      <p class="muted">${r.source ? `From ${esc(r.source)} · ` : ''}added by ${nameTag(r.who || 'someone')}${r.prep_mins ? ` · prep ${mins(r.prep_mins)}` : ''}${r.cook_mins ? ` · cook ${mins(r.cook_mins)}` : ''}</p>
+      <p class="muted">${r.source ? `From ${linkify(r.source)} · ` : ''}added by ${nameTag(r.who || 'someone')}${r.prep_mins ? ` · prep ${mins(r.prep_mins)}` : ''}${r.cook_mins ? ` · cook ${mins(r.cook_mins)}` : ''}</p>
       ${tagsOf(r.tags).length ? `<div class="recipe-tags">${tagsOf(r.tags).map((t) => `<a href="/recipes?tag=${encodeURIComponent(t)}">${esc(t)}</a>`).join('')}</div>` : ''}
       <div class="row no-print recipe-tools">
         <span class="serves">Serves <button type="button" class="btn small" data-serve="-1" aria-label="Fewer servings">−</button> <b data-serves>${r.servings}</b> <button type="button" class="btn small" data-serve="1" aria-label="More servings">＋</button></span>
@@ -451,7 +452,7 @@ export function mountFamily(app, ctx, F, { notifier, mentions }) {
         <section><h2>Ingredients</h2><ul class="ingredients">${lines(r.ingredients).map((l) => `<li data-line="${esc(l)}">${esc(l)}</li>`).join('')}</ul></section>
         <section><h2>Steps</h2><ol class="steps">${lines(r.steps).map((l) => `<li><label><input type="checkbox" class="no-print"> <span>${esc(l)}</span></label></li>`).join('')}</ol></section>
       </div>
-      ${r.notes ? `<section><h2>Notes</h2><p>${esc(r.notes).replace(/\n/g, '<br>')}</p></section>` : ''}
+      ${r.notes ? `<section><h2>Notes</h2><p>${linkify(r.notes).replace(/\n/g, '<br>')}</p></section>` : ''}
     </article>
     ${canDelete(req, r.created_by) ? `<form method="post" action="/recipes/${r.id}/delete" class="center no-print" data-confirm="Delete this recipe for everyone?">${csrfField(req)}<button class="link danger small">Delete this recipe</button></form>` : ''}
     <script src="/static/js/recipe.js" defer></script>`,
@@ -541,7 +542,7 @@ export function mountFamily(app, ctx, F, { notifier, mentions }) {
       ${p.photo_id ? `<img src="${ctx.photos ? ctx.photos.thumbUrl(q('SELECT * FROM files WHERE id = ?').get(p.photo_id) || { id: p.photo_id }) : `/f/${p.photo_id}`}" alt="">` : p.member ? avatar(p.member, 'lg') : `<span class="tree-initial">${esc(p.name.trim()[0] || '?')}</span>`}
       <b>${esc(p.name)}</b><span class="muted small">${p.born || p.died ? `${esc(p.born || '?')}${p.died ? ` – ${esc(p.died)}` : ''}` : '&nbsp;'}</span></a>`;
     return page(req, {
-      title: 'Family tree', active: 'family', body: `
+      title: 'Family tree', active: 'tree', body: `
     <p><a href="/family" class="muted">← Family</a></p>
     <div class="page-head"><div><h1>🌳 Family tree</h1><p class="muted">Anyone can add people and connect them. Tap a person to edit them or add their parents, partner and children.</p></div><button type="button" class="btn primary" data-toggle="#add-person">＋ Add a person</button></div>
     ${error ? `<p class="error">${esc(error)}</p>` : ''}
@@ -590,7 +591,7 @@ export function mountFamily(app, ctx, F, { notifier, mentions }) {
     const link = (id) => { const x = person(id); return x ? `<a href="/family/tree/${x.id}">${esc(x.name)}</a>` : ''; };
     const myPhotos = q("SELECT id, original_name FROM files WHERE kind = 'photo' AND is_private = 0 AND user_id = ? ORDER BY created_at DESC LIMIT 60").all(req.user.id);
     res.send(page(req, {
-      title: p.name, active: 'family', body: `
+      title: p.name, active: 'tree', body: `
     <p><a href="/family/tree" class="muted">← Family tree</a></p>
     <section class="card"><h1>${esc(p.name)}</h1>
       <p class="muted">${p.born ? `Born ${esc(p.born)}` : ''}${p.died ? ` · Passed away ${esc(p.died)}` : ''}${p.user_id ? ` · <a href="/family/${p.user_id}">Their page here</a>` : ''}</p>

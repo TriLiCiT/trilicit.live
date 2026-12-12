@@ -109,7 +109,7 @@ export function mountWatch(app, ctx, F, { notifier, mentions }) {
     const past = q(`SELECT p.*, u.display_name AS host FROM watch_parties p LEFT JOIN users u ON u.id = p.host_id
                     WHERE p.ended_at IS NOT NULL ORDER BY p.ended_at DESC LIMIT 12`).all();
     res.send(page(req, {
-      title: 'Watch party', active: 'media', body: `
+      title: 'Watch party', active: 'watch', body: `
       ${F.mediaNav ? F.mediaNav('watch') : ''}
       <div class="page-head"><div><h1>🍿 Watch party</h1><p class="muted">Watch a video together, in sync, with a chat beside it.</p></div></div>
       ${parties.length ? `<section class="card"><h2><span class="live">●</span> Live now</h2><div class="watch-grid">${parties.map((p) => `
@@ -130,7 +130,7 @@ export function mountWatch(app, ctx, F, { notifier, mentions }) {
     const v = videoFields(req);
     if (v.error) {
       allowYouTube(res);
-      return res.status(400).send(page(req, { title: 'Watch party', active: 'media', body: `${F.mediaNav ? F.mediaNav('watch') : ''}<h1>🍿 Watch party</h1>${startForm(req, { error: v.error, fileId: req.body.file_id, youtube: req.body.youtube })}` }));
+      return res.status(400).send(page(req, { title: 'Watch party', active: 'watch', body: `${F.mediaNav ? F.mediaNav('watch') : ''}<h1>🍿 Watch party</h1>${startForm(req, { error: v.error, fileId: req.body.file_id, youtube: req.body.youtube })}` }));
     }
     let title = clean(req.body.title, 80);
     if (!title) title = v.kind === 'file' ? fileTitle(v.file) : (await youtubeTitle(v.yt_id)) || 'YouTube video';
@@ -157,7 +157,7 @@ export function mountWatch(app, ctx, F, { notifier, mentions }) {
       ? `<iframe id="watch-yt" data-yt="${esc(p.yt_id)}" title="${esc(p.title)}" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>`
       : f ? `<video id="watch-video" src="${F.fileUrl(f)}" controls playsinline preload="auto"></video>` : '<div class="vid-broken">🎬<small>This video was deleted</small></div>';
     res.send(page(req, {
-      title: `🍿 ${p.title}`, active: 'media', body: `
+      title: `🍿 ${p.title}`, active: 'watch', body: `
       <div class="watch-head"><a href="/watch" class="back">← Watch parties</a>
         <h1>🍿 ${esc(p.title)}</h1>
         ${ended ? '' : `<span class="row watch-tools">
@@ -187,6 +187,7 @@ export function mountWatch(app, ctx, F, { notifier, mentions }) {
           ${ended ? '' : `<form class="watch-say row"><input name="body" maxlength="500" placeholder="Say something…" autocomplete="off" aria-label="Chat message" class="grow"><button class="btn small primary">Send</button></form>`}
         </aside>
       </div>
+      <script src="/static/js/links.js" defer></script>
       <script src="/static/js/watch.js" defer></script>`,
     }));
   });

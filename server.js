@@ -6,7 +6,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDb } from './db.js';
-import { esc, when, avatar, nameTag, layout, brand, setDirectory, SITE_NAME, shortName } from './views.js';
+import { esc, when, avatar, nameTag, layout, brand, setDirectory, SITE_NAME, SITE_URL, shortName } from './views.js';
+import { setSiteHosts, setLinkResolver, createLinkResolver } from './links.js';
 import { mountFiles } from './files.js';
 import { mountChat, chatSnippet } from './chatapi.js';
 import { mountProfile } from './profile.js';
@@ -71,6 +72,10 @@ function userDirectory() {
 }
 const refreshDirectory = () => { dirCache.at = 0; };
 setDirectory(userDirectory);
+// Links to this site (in chat, the forum, walls…) show the name of what they point at. See links.js.
+setSiteHosts([(() => { try { return new URL(SITE_URL).hostname; } catch { return ''; } })(), ...String(process.env.SITE_HOSTS || '').split(',').map((h) => h.trim())]);
+const linkInfo = createLinkResolver({ q });
+setLinkResolver(linkInfo);
 
 // Alerts, push, the optional Discord feed, @mentions and polls (each one is its own file).
 const ONLINE_MS = ONLINE_WINDOW_MS;
@@ -573,6 +578,16 @@ const { withUpload, saveFiles, attachmentsHtml, uploadInput, fileTile, systemFol
 mountSocial(app, ctx, F, { notifier, mentions });
 mountFamily(app, ctx, F, { notifier, mentions });
 mountWatch(app, ctx, F, { notifier, mentions });
+// Chat and watch-party pages build messages in the browser; they ask here what a link to this site points at.
+app.get('/api/link-info', (req, res) => {
+  const out = {};
+  for (const p of [].concat(req.query.p || []).slice(0, 25)) {
+    const path = String(p).slice(0, 300);
+    if (!path.startsWith('/') || path.startsWith('//')) continue;
+    try { out[path] = linkInfo(path); } catch { out[path] = null; }
+  }
+  res.json({ links: out });
+});
 
 // ---------- your account, profiles and the family page (profile.js) ----------
 mountProfile(app, ctx, F);

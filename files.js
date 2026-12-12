@@ -10,6 +10,7 @@ import zlib from 'node:zlib';
 import multer from 'multer';
 import { esc, when, bytes, avatar, nameTag, fullTime, SITE_NAME } from './views.js';
 import { richWithMentions } from './mentions.js';
+import { linkify } from './links.js';
 import * as cf from './cryptofiles.js';
 import { REACTIONS, reactionSummary, toggleReaction, reactionBar } from './reactions.js';
 import { lbAttrs } from './photos.js';
@@ -517,7 +518,8 @@ export function mountFiles(app, ctx) {
     const ok = okNote(req);
     const slides = files.some((f) => !f.is_private && (f.kind === 'photo' || f.kind === 'video'));
 
-    const folderCards = subfolders.length ? `<div class="folders">${subfolders.map((f) => `
+    // Folders the site keeps by itself (chat uploads, stories, recipe photos…) fold away under the family's own folders.
+    const cardOf = (f) => `
         <div class="folder-wrap" data-sel-item>
           ${canEditFolder(req, f) && !f.kind ? `<label class="sel-box" title="Select"><input type="checkbox" name="fids" value="${f.id}" form="bulk-form" data-mine="1" aria-label="Select folder ${esc(f.name)}"></label>` : ''}
           <a class="folder-card${f.kind ? ' sys' : ''}${f.cover ? ' has-cover' : ''}" href="/media?folder=${f.id}">
@@ -527,7 +529,13 @@ export function mountFiles(app, ctx) {
             ${f.description ? `<span class="folder-desc">${esc(f.description)}</span>` : ''}
             <span class="muted small">${f.n_files} file${f.n_files === 1 ? '' : 's'}${f.n_dirs ? ` · ${f.n_dirs} folder${f.n_dirs === 1 ? '' : 's'}` : ''}</span>
           </a>
-        </div>`).join('')}</div>` : '';
+        </div>`;
+    const ownFolders = subfolders.filter((f) => !f.kind);
+    const siteFolders = subfolders.filter((f) => f.kind);
+    const folderCards = subfolders.length ? `${ownFolders.length ? `<div class="folders">${ownFolders.map(cardOf).join('')}</div>` : ''}
+      ${siteFolders.length ? (ownFolders.length
+        ? `<details class="sys-folders"${req.query.sys ? ' open' : ''}><summary>📦 <span class="lbl-long">Folders the site keeps (${siteFolders.length}): chat uploads, stories, recipe photos…</span><span class="lbl-short">Site folders (${siteFolders.length})</span></summary><div class="folders">${siteFolders.map(cardOf).join('')}</div></details>`
+        : `<div class="folders">${siteFolders.map(cardOf).join('')}</div>`) : ''}` : '';
 
     const listRows = files.map((f) => `<tr data-sel-item>
         <td class="selcol"><input type="checkbox" name="ids" value="${f.id}" form="bulk-form" data-mine="${mine(f) ? 1 : 0}" data-private="${f.is_private ? 1 : 0}" aria-label="Select ${esc(f.original_name)}"></td>
@@ -557,14 +565,13 @@ export function mountFiles(app, ctx) {
         ${cur ? `<input type="hidden" name="folder" value="${cur.id}">` : ''}${kind ? `<input type="hidden" name="kind" value="${kind}">` : ''}${view === 'list' ? '<input type="hidden" name="view" value="list">' : ''}${fsort !== 'name' ? `<input type="hidden" name="fsort" value="${fsort}">` : ''}
         <input type="search" name="q" value="${esc(text)}" placeholder="Search names, captions, people…" maxlength="80" aria-label="Search files">
         <select name="sort" aria-label="Sort files by" data-autosubmit>${Object.entries(SORTS).map(([k, [label]]) => `<option value="${k}"${k === sortKey ? ' selected' : ''}>${label}</option>`).join('')}</select>
-        <button class="btn small">Search</button>
+        <button class="btn small" title="Search" aria-label="Search">🔍</button>
       </form>
       <span class="row">
         ${selectable ? '<button type="button" class="btn small" data-select-mode aria-pressed="false">☑ Select</button>' : ''}
         ${slides ? '<button type="button" class="btn small" data-slideshow>▶ Slideshow</button>' : ''}
-        <a class="btn small${view === 'grid' ? ' on' : ''}" href="/media${qs({ ...state, view: '', p: '' })}">▦ Grid</a>
-        <a class="btn small${view === 'list' ? ' on' : ''}" href="/media${qs({ ...state, view: 'list', p: '' })}">☰ List</a>
-        ${all ? `<a class="btn small" href="/media${qs({ ...state, all: '', kind: kind === 'fav' ? '' : kind, p: '' })}">Back to folders</a>` : `<a class="btn small" href="/media${qs({ ...state, all: 1, p: '' })}">Show everything</a>`}
+        <span class="seg" role="group" aria-label="View"><a class="btn small${view === 'grid' ? ' on' : ''}" href="/media${qs({ ...state, view: '', p: '' })}" title="Grid" aria-label="Show as a grid">▦</a><a class="btn small${view === 'list' ? ' on' : ''}" href="/media${qs({ ...state, view: 'list', p: '' })}" title="List" aria-label="Show as a list">☰</a></span>
+        ${all ? `<a class="btn small" href="/media${qs({ ...state, all: '', kind: kind === 'fav' ? '' : kind, p: '' })}">📁 Folders</a>` : `<a class="btn small" href="/media${qs({ ...state, all: 1, p: '' })}">All files</a>`}
       </span>
     </div>
     <nav class="tabs">${KINDS.map(([k, label]) => `<a href="/media${qs({ ...state, kind: k, p: '' })}" class="${k === kind ? 'on' : ''}">${label}</a>`).join('')}</nav>
@@ -979,7 +986,7 @@ export function mountFiles(app, ctx) {
     ${error ? `<p class="error">${esc(error)}</p>` : ''}${ok ? `<p class="ok">${esc(ok)}</p>` : ''}
     <figure class="viewer card" data-swipe>${viewer}
       <figcaption>
-        ${f.caption ? `<p class="caption">${esc(f.caption)}</p>` : ''}
+        ${f.caption ? `<p class="caption">${linkify(f.caption)}</p>` : ''}
         <div class="row file-quick">
           <form method="post" action="/media/${f.id}/fav" data-fav>${csrfField(req)}<button class="btn small fav-btn${fav ? ' on' : ''}" aria-pressed="${fav}">${fav ? '★ Favorite' : '☆ Favorite'}</button></form>
           ${reactionBar(`/media/${f.id}/react`, reactionSummary(q, 'file', f.id, req.user.id), csrfField(req))}
@@ -1008,9 +1015,9 @@ export function mountFiles(app, ctx) {
         ${locked && mine ? `<div class="row"><form method="post" action="/media/${f.id}/delete" data-confirm="Delete this private file for everyone? It cannot be recovered.">${csrfField(req)}<button class="btn danger">Delete</button></form></div>` : ''}
         ${mine && f.kind === 'video' && !f.is_private ? `<form id="trim-panel" method="post" action="/media/${f.id}/trim" class="stack trim-panel" hidden data-trim-editor>${csrfField(req)}
           <p class="muted small">Pick the part to keep. Only that part plays on the site (and in slideshows); the full video stays downloadable.</p>
-          <div class="trim-row"><label>Start <output data-out="start">0:00</output><input type="range" name="start" min="0" step="0.1" value="${Number(f.trim_start) || 0}"></label>
+          <div class="trim-row"><label>Start <output data-out="start">0:00</output><input type="range" name="start" aria-label="Trim start" min="0" step="0.1" value="${Number(f.trim_start) || 0}"></label>
           <button type="button" class="btn small" data-trim-set="start">Start at current spot</button></div>
-          <div class="trim-row"><label>End <output data-out="end">end</output><input type="range" name="end" min="0" step="0.1" value="${Number(f.trim_end) || 0}"></label>
+          <div class="trim-row"><label>End <output data-out="end">end</output><input type="range" name="end" aria-label="Trim end" min="0" step="0.1" value="${Number(f.trim_end) || 0}"></label>
           <button type="button" class="btn small" data-trim-set="end">End at current spot</button></div>
           <div class="row"><button type="button" class="btn small" data-trim-preview>▶ Preview</button><button class="btn small primary">Save trim</button>${f.trim_start || f.trim_end ? '<button class="btn small" name="clear" value="1">Play the whole video again</button>' : ''}</div>
         </form>` : ''}

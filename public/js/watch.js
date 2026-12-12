@@ -243,7 +243,8 @@
       const li = el('li', m.user_id === ME ? 'mine' : '');
       li.append(avatarEl(m.name || '?'));
       const b = el('div', 'wc-bubble');
-      b.append(el('b', '', m.user_id === ME ? 'You' : shortName(m.name || 'Someone')), document.createTextNode(' '), el('span', '', m.body));
+      const text = el('span'); if (window.SiteLinks) window.SiteLinks.append(text, m.body); else text.textContent = m.body;
+      b.append(el('b', '', m.user_id === ME ? 'You' : shortName(m.name || 'Someone')), document.createTextNode(' '), text);
       li.append(b);
       chatEl.append(li);
     }

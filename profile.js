@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import multer from 'multer';
 import { esc, when, bytes, avatar, nameTag, fullTime, shortName } from './views.js';
+import { linkify } from './links.js';
 import { emojiOk } from './chatapi.js';
 import { inspectImage } from './imageinfo.js';
 import { SWATCHES, luminance, colorOk, FONTS, EFFECTS, cleanLook, lookOf } from './looks.js';
@@ -236,10 +237,11 @@ export function mountProfile(app, ctx, F) {
         <h1>${nameTag(u.display_name)}${u.is_admin ? ' <span class="tag">admin</span>' : ''}${u.disabled ? ' <span class="tag off">blocked</span>' : ''}</h1>
         ${u.status_emoji || u.status_text ? `<p class="status">${esc(u.status_emoji)} ${esc(u.status_text)}</p>` : ''}
         ${online(u) ? '<p><span class="live">●</span> Here right now</p>' : ''}
-        ${u.bio ? `<p class="bio-full">${esc(u.bio).replace(/\n/g, '<br>')}</p>` : '<p class="muted">No bio yet.</p>'}
+        ${u.bio ? `<p class="bio-full">${linkify(u.bio).replace(/\n/g, '<br>')}</p>` : '<p class="muted">No bio yet.</p>'}
         <p class="muted small">Joined ${fullTime(u.created_at, 'date')}${u.birthday ? ` · <span class="nowrap">🎂 ${esc(new Date(Date.UTC(2000, Number(u.birthday.slice(-5, -3)) - 1, Number(u.birthday.slice(-2)))).toLocaleDateString('en-US', { month: 'long', day: 'numeric', timeZone: 'UTC' }))}</span>` : ''}</p>
         <div class="row">${P.story}
-        ${u.id === req.user.id ? '<a class="btn small primary" href="/account">Edit my profile</a><a class="btn small" href="/account#page">🎨 Page look, song &amp; Top 8</a>' : ''}</div>
+        ${u.id === req.user.id ? '<a class="btn small primary" href="/account">Edit my profile</a><a class="btn small" href="/account#page">🎨 Page look, song &amp; Top 8</a>' : ''}
+        <button type="button" class="btn small" data-share="/family/${u.id}" data-share-title="${esc(u.display_name)}">🔗 Share link</button></div>
         ${u.id !== req.user.id && !u.disabled ? `
         <form class="row ping-form" data-ping-form="${u.id}" data-name="${esc(u.display_name)}">
           <input name="note" maxlength="80" placeholder="Optional note, e.g. call me when you can" aria-label="Note to send with the ping">

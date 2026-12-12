@@ -8,6 +8,13 @@
   const box = document.getElementById('messages');
   const tview = document.getElementById('thread-view');
   const tbar = document.getElementById('thread-bar');
+  const tpanel = document.getElementById('thread-panel');
+  const mainSec = document.getElementById('chat-main');
+  const composer = document.getElementById('composer');
+  const writeMain = document.getElementById('write-main');
+  const writeThread = document.getElementById('write-thread');
+  const narrow = window.matchMedia('(max-width: 999px)');
+  const touch = window.matchMedia('(hover: none)');
   const form = document.getElementById('chat-form');
   const input = document.getElementById('chat-input');
   const sendBtn = document.getElementById('send');
@@ -54,7 +61,7 @@
   };
   const dayOf = (ms) => new Date(ms).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
   const nearBottom = (L) => L.box.scrollHeight - L.box.scrollTop - L.box.clientHeight < 140;
-  const toBottom = (L) => { L.box.scrollTop = L.box.scrollHeight; L.pinned = true; if (L === cur) jump.hidden = true; };
+  const toBottom = (L) => { L.box.scrollTop = L.box.scrollHeight; L.pinned = true; if (L === main) jump.hidden = true; };
 
   function avatarEl(m) {
     const a = el('span', 'avatar sm'); a.title = m.author;
@@ -82,26 +89,31 @@
     (m.mentions || []).forEach((x) => known.set(x.u.toLowerCase(), { kind: 'user', label: x.n, u: x.u.toLowerCase() }));
     (m.groups || []).forEach((g) => known.set(g.s.toLowerCase(), { kind: 'group', label: g.s }));
     ['everyone', 'here', 'admins'].forEach((w) => { if (m[w]) known.set(w, { kind: w, label: w }); });
-    const re = /(https?:\/\/[^\s<]+[^\s<.,;:!?)\]'"])|(^|[^\w@])@([a-z0-9._-]{1,24})/gi;
-    const text = m.body || ''; let i = 0; let hit;
-    while ((hit = re.exec(text))) {
-      target.append(text.slice(i, hit.index));
-      i = hit.index + hit[0].length;
-      if (hit[1]) {
-        let ok = true; try { const u = new URL(hit[1]); ok = u.protocol === 'http:' || u.protocol === 'https:'; } catch { ok = false; }
-        if (!ok) { target.append(hit[1]); continue; }
-        const a = el('a', '', hit[1]); a.href = hit[1]; a.target = '_blank'; a.rel = 'noopener noreferrer nofollow'; target.append(a); continue;
+    const text = m.body || '';
+    // @mentions in the plain stretches between links.
+    const plain = (part) => {
+      const re = /(^|[^\w@])@([a-z0-9._-]{1,24})/gi; let i = 0; let hit;
+      while ((hit = re.exec(part))) {
+        target.append(part.slice(i, hit.index), hit[1]); // the character before the @ (a space, or nothing)
+        i = hit.index + hit[0].length;
+        let cand = hit[2].toLowerCase();
+        while (cand && !known.has(cand)) cand = cand.slice(0, -1);
+        if (!cand) { target.append(`@${hit[2]}`); continue; }
+        const k = known.get(cand);
+        const span = k.kind === 'user' ? el('span', `mention${cand === myUser ? ' me' : ''}`, `@${k.label}`)
+          : k.kind === 'group' ? el('span', 'mention group', `@${k.label}`) : el('span', 'mention everyone', `@${k.label}`);
+        target.append(span, hit[2].slice(cand.length));
       }
-      target.append(hit[2]); // the character before the @ (a space, or nothing)
-      let cand = hit[3].toLowerCase();
-      while (cand && !known.has(cand)) cand = cand.slice(0, -1);
-      if (!cand) { target.append(`@${hit[3]}`); continue; }
-      const k = known.get(cand);
-      const span = k.kind === 'user' ? el('span', `mention${cand === myUser ? ' me' : ''}`, `@${k.label}`)
-        : k.kind === 'group' ? el('span', 'mention group', `@${k.label}`) : el('span', 'mention everyone', `@${k.label}`);
-      target.append(span, hit[3].slice(cand.length));
+      target.append(part.slice(i));
+    };
+    // Links: web links open in a new tab; links to this site show what they point at (public/js/links.js).
+    let i = 0;
+    for (const l of window.SiteLinks ? window.SiteLinks.find(text) : []) {
+      plain(text.slice(i, l.index));
+      target.append(window.SiteLinks.make(l.raw, l.kind));
+      i = l.index + l.length;
     }
-    target.append(text.slice(i));
+    plain(text.slice(i));
     if (/^(?:\p{Extended_Pictographic}[️‍\u{1F3FB}-\u{1F3FF}\p{Extended_Pictographic}]*\s*){1,3}$/u.test(text.trim())) target.classList.add('jumbo');
   }
 
@@ -204,14 +216,17 @@
     act('❤️', 'React with a heart', () => react(m.id, '❤️'));
     act('😂', 'React with laughing', () => react(m.id, '😂'));
     act('➕', 'More reactions', (b) => openEmoji(b, (ch) => react(m.id, ch), true));
-    act('↩', 'Reply', () => startReply(m));
-    if (!asRoot && !m.thread_root && !L.isThread) act('🧵', 'Reply in a thread', () => openThread(m.id));
+    act('↩', 'Reply', () => { if (L !== cur) setCur(L); startReply(m); });
+    if (!asRoot && !m.thread_root && !L.isThread) act('🧵 Thread', 'Reply in a thread', () => openThread(m.id));
+    act('🔗', 'Copy a link to this message', () => copyLink(m));
     if (mine || IS_ADMIN) act('🗑', 'Delete', () => del(m));
     bubble.append(actions);
 
     row.append(avatarEl(m), bubble);
     row.addEventListener('click', (e) => {
       if (e.target.closest('a, button, input, .quote, video, audio, .poll-box')) return;
+      // Phones and tablets: tapping a message opens a menu with everything you can do with it.
+      if (touch.matches) { openSheet(m, L, { asRoot }); return; }
       const on = row.classList.contains('focus');
       L.box.querySelectorAll('.msg.focus').forEach((x) => x.classList.remove('focus'));
       if (!on) row.classList.add('focus');
@@ -266,7 +281,7 @@
     }
     if (added) {
       const mineNew = list.some((m) => !m.deleted && m.user_id === ME && !fromPoll);
-      if (stick || mineNew) toBottom(L); else if (fromOthers && L === cur) { jump.hidden = false; jump.textContent = '↓ New messages'; }
+      if (stick || mineNew) toBottom(L); else if (fromOthers && L === main) { jump.hidden = false; jump.textContent = '↓ New messages'; }
       if (!L.isThread) { try { localStorage.setItem('chatSeen', String(Math.max(...L.msgs.keys(), 0))); } catch { /* ignore */ } }
       if (fromPoll && fromOthers && document.hidden) { unread += fromOthers; document.title = `(${unread}) ${baseTitle}`; }
       if (fromOthers && !document.hidden) { if (L.isThread) markThreadRead(thr.root); else markReadSoon(); }
@@ -325,9 +340,10 @@
     const rootRow = build(d.root, thr, { asRoot: true }); rootRow.classList.add('thread-root');
     thr.rootEl = rootRow; thr.box.append(rootRow);
     applyTo(thr, d.messages, { fromPoll: false });
-    box.hidden = true; tview.hidden = false; tbar.hidden = false; cur = thr;
-    stopReply(); closePops(); showThreadInfo();
-    input.placeholder = 'Reply in this thread… (@ to mention)';
+    tpanel.hidden = false; root.classList.add('has-thread');
+    if (narrow.matches) document.body.classList.add('thread-open');
+    setCur(thr);
+    closePops(); showThreadInfo();
     toBottom(thr);
     markThreadRead(rootId);
     if (push) history.pushState({ thread: rootId }, '', `/chat?thread=${rootId}`);
@@ -336,12 +352,69 @@
   function closeThread({ push = true } = {}) {
     if (!thr.root) return;
     thr.root = 0; thr.rootData = null; thr.rootEl = null; thr.msgs.clear(); thr.box.replaceChildren();
-    tview.hidden = true; tbar.hidden = true; box.hidden = false; cur = main;
-    stopReply(); closePops(); input.placeholder = PLACEHOLDER;
+    tpanel.hidden = true; root.classList.remove('has-thread'); document.body.classList.remove('thread-open');
+    setCur(main);
+    closePops();
     if (push) history.pushState({}, '', '/chat');
     toBottom(main);
   }
   document.getElementById('thread-back').addEventListener('click', () => closeThread());
+  document.getElementById('thread-close').addEventListener('click', () => closeThread());
+  // One message box, used where you are writing: the main chat or the open thread (side by side on wide screens).
+  function setCur(L) {
+    if (cur !== L) stopReply();
+    cur = L;
+    (L === thr ? tpanel : mainSec).append(composer);
+    input.placeholder = L === thr ? 'Reply in this thread… (@ to mention)' : PLACEHOLDER;
+    writeMain.hidden = L === main || !thr.root;
+    writeThread.hidden = L === thr || !thr.root;
+    root.classList.toggle('writing-thread', L === thr);
+  }
+  writeMain.addEventListener('click', () => { setCur(main); input.focus(); });
+  writeThread.addEventListener('click', () => { setCur(thr); input.focus(); });
+
+  // ----- links to messages, and the phone menu -----
+  function msgLink(m) { return `${location.origin}/chat?${m.thread_root ? `thread=${m.thread_root}&` : ''}m=${m.id}`; }
+  async function copyText(text, what) {
+    try { await navigator.clipboard.writeText(text); toast(`${what} copied`); } catch { prompt(`Copy this ${what.toLowerCase()}:`, text); }
+  }
+  function copyLink(m) { copyText(msgLink(m), 'Link'); }
+  let toastEl = null; let toastTimer = 0;
+  function toast(text) {
+    if (!toastEl) { toastEl = el('div', 'chat-toast'); toastEl.setAttribute('role', 'status'); document.body.append(toastEl); }
+    toastEl.textContent = text; toastEl.classList.add('on');
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => toastEl.classList.remove('on'), 1800);
+  }
+  let sheet = null;
+  function closeSheet() { if (sheet) { sheet.remove(); sheet = null; } }
+  function openSheet(m, L, { asRoot = false } = {}) {
+    closeSheet();
+    if (m.deleted) return;
+    sheet = el('div', 'msg-sheet');
+    sheet.addEventListener('click', (e) => { if (e.target === sheet) closeSheet(); });
+    const card = el('div', 'sheet-card'); card.setAttribute('role', 'menu');
+    const who = el('div', 'sheet-who muted small', `${m.user_id === ME ? 'You' : m.author}: ${(m.body || (m.voice != null ? '🎤 Voice message' : m.file ? '📎 Attachment' : m.gif_url ? 'GIF' : '')).slice(0, 80)}`);
+    const reacts = el('div', 'sheet-reacts');
+    for (const ch of ['👍', '❤️', '😂', '😮', '😢', '🙏']) {
+      const b = el('button', '', ch); b.type = 'button'; b.setAttribute('aria-label', `React ${ch}`);
+      b.addEventListener('click', () => { closeSheet(); react(m.id, ch); }); reacts.append(b);
+    }
+    const more = el('button', '', '➕'); more.type = 'button'; more.setAttribute('aria-label', 'More reactions');
+    more.addEventListener('click', () => { closeSheet(); const target = (L.msgs.get(m.id)?.el || L.rootEl)?.querySelector('.bubble') || input; openEmoji(target, (ch) => react(m.id, ch), true); });
+    reacts.append(more);
+    card.append(who, reacts);
+    const item = (label, fn, cls = '') => { const b = el('button', `sheet-item ${cls}`, label); b.type = 'button'; b.setAttribute('role', 'menuitem'); b.addEventListener('click', () => { closeSheet(); fn(); }); card.append(b); };
+    item('↩  Reply', () => { if (L !== cur) setCur(L); startReply(m); });
+    if (!asRoot && !m.thread_root && !L.isThread) item(m.thread?.n ? `🧵  Open the thread (${m.thread.n})` : '🧵  Reply in a thread', () => openThread(m.id));
+    item('🔗  Copy link to this message', () => copyLink(m));
+    if (m.body) item('📋  Copy text', () => copyText(m.body, 'Text'));
+    if (m.user_id === ME || IS_ADMIN) item('🗑  Delete', () => del(m), 'danger');
+    item('Cancel', () => {}, 'cancel');
+    sheet.append(card);
+    document.body.append(sheet);
+    card.querySelector('button')?.focus({ preventScroll: true });
+  }
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && sheet) { e.stopPropagation(); closeSheet(); } }, true);
   window.addEventListener('popstate', () => {
     const t = Number(new URLSearchParams(location.search).get('thread') || 0);
     if (t && t !== thr.root) openThread(t, { push: false }); else if (!t && thr.root) closeThread({ push: false });
@@ -764,8 +837,8 @@
   });
 
   // ----- scrolling, tab title, polling rhythm -----
-  for (const L of [main, thr]) L.box.addEventListener('scroll', () => { L.pinned = nearBottom(L); if (L === cur && L.pinned) jump.hidden = true; }, { passive: true });
-  jump.addEventListener('click', () => toBottom(cur));
+  for (const L of [main, thr]) L.box.addEventListener('scroll', () => { L.pinned = nearBottom(L); if (L === main && L.pinned) jump.hidden = true; }, { passive: true });
+  jump.addEventListener('click', () => toBottom(main));
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { unread = 0; document.title = baseTitle; poll(); markRead(); if (thr.root) markThreadRead(thr.root); } });
 
   fetch('/api/members').then((r) => r.json()).then((d) => {

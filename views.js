@@ -1,4 +1,5 @@
 // Small HTML helpers. Every value from users goes through esc() before it reaches a page.
+import { linkify } from './links.js';
 import { lookOf } from './looks.js';
 
 export const SITE_NAME = process.env.SITE_NAME || 'Smackdown Smiths';
@@ -14,12 +15,9 @@ export function esc(s) {
     .replace(/'/g, '&#39;');
 }
 
-// Escape, then turn links into <a> and line breaks into <br>.
+// Escape, then turn links into <a> (see links.js) and line breaks into <br>.
 export function richText(s) {
-  return esc(s)
-    .replace(/https?:\/\/[^\s<]+[^\s<.,;:!?)\]'"]/g, (url) =>
-      `<a href="${url}" target="_blank" rel="noopener noreferrer nofollow">${url}</a>`)
-    .replace(/\r?\n/g, '<br>');
+  return linkify(s).replace(/\r?\n/g, '<br>');
 }
 
 export function when(ms) {
@@ -102,22 +100,30 @@ export function brand() {
 }
 
 export function layout({ title, user, active = '', body, csrf = '' }) {
+  // The bar keeps the everyday places; the rest sit under "More". Your picture opens your own menu.
+  const MAIN = [['home', '/', 'Home'], ['forum', '/forum', 'Forum'], ['media', '/media', '<span class="lbl-long">Photo/Vid &amp; Files</span><span class="lbl-short">Photos</span>'], ['chat', '/chat', 'Chat'], ['calendar', '/calendar', 'Calendar'], ['family', '/family', 'Family']];
+  const MORE = [['recipes', '/recipes', '🍳 Recipes'], ['watch', '/watch', '🍿 Watch party'], ['tree', '/family/tree', '🌳 Family tree'], ['texts', '/texts', '📱 Texts'],
+    ...(user?.is_admin ? [['admin', '/admin', '👥 Members']] : [])];
+  const inMore = MORE.some(([k]) => k === active);
   const nav = user ? `
-    <nav class="nav">
-      <a href="/" class="${active === 'home' ? 'on' : ''}">Home</a>
-      <a href="/forum" class="${active === 'forum' ? 'on' : ''}">Forum</a>
-      <a href="/media" class="${active === 'media' ? 'on' : ''}">Photo/Vid &amp; Files</a>
-      <a href="/chat" class="${active === 'chat' ? 'on' : ''}">Chat <span id="chat-dot" class="dot" hidden></span><span id="mention-badge" class="count-badge" title="Messages that mention you" hidden></span></a>
-      <a href="/texts" class="${active === 'texts' ? 'on' : ''}">Texts</a>
-      <a href="/calendar" class="${active === 'calendar' ? 'on' : ''}">Calendar</a>
-      <a href="/recipes" class="${active === 'recipes' ? 'on' : ''}">Recipes</a>
-      <a href="/family" class="${active === 'family' ? 'on' : ''}">Family</a>
-      ${user.is_admin ? `<a href="/admin" class="${active === 'admin' ? 'on' : ''}">Members</a>` : ''}
+    <nav class="nav" aria-label="Main">
+      ${MAIN.map(([k, href, label]) => `<a href="${href}" class="${active === k ? 'on' : ''}">${label}${k === 'chat' ? ' <span id="chat-dot" class="dot" hidden></span><span id="mention-badge" class="count-badge" title="Messages that mention you" hidden></span>' : ''}</a>`).join('')}
     </nav>
+    <details class="nav-more">
+        <summary class="${inMore ? 'on' : ''}" aria-label="More places">More <span class="caret" aria-hidden="true">▾</span></summary>
+        <div class="menu">${MORE.map(([k, href, label]) => `<a href="${href}" class="${active === k ? 'on' : ''}">${label}</a>`).join('')}</div>
+    </details>
     <div class="me">
       <a href="/notifications" class="bell${active === 'notifications' ? ' on' : ''}" id="bell" title="Notifications" aria-label="Notifications"><span aria-hidden="true">🔔</span><span id="bell-count" class="count-badge" ${user.unread ? '' : 'hidden'}>${user.unread > 9 ? '9+' : user.unread || ''}</span></a>
-      <a href="/account" class="me-link" title="Your account">${avatar(user.display_name, 'sm')}<span class="me-name">${esc(user.display_name)}</span></a>
-      <form method="post" action="/logout"><input type="hidden" name="_csrf" value="${esc(csrf)}"><button class="link">Sign out</button></form>
+      <details class="me-menu">
+        <summary class="me-link" title="Your menu" aria-label="Your menu">${avatar(user.display_name, 'sm')}<span class="me-name">${esc(user.display_name)}</span><span class="caret" aria-hidden="true">▾</span></summary>
+        <div class="menu">
+          <a href="/family/${user.id}">🧑 My page</a>
+          <a href="/account">⚙️ Account &amp; profile</a>
+          <a href="/notifications/settings">🔔 Alert settings</a>
+          <form method="post" action="/logout"><input type="hidden" name="_csrf" value="${esc(csrf)}"><button class="menu-btn">🚪 Sign out</button></form>
+        </div>
+      </details>
     </div>` : '';
   return `<!doctype html>
 <html lang="en">
@@ -138,6 +144,8 @@ ${user ? `<meta name="csrf" content="${esc(csrf)}"><meta name="me" content="${es
 <meta name="apple-mobile-web-app-title" content="Smiths">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
 <script src="/static/js/prefs.js"></script>
+<script src="/static/js/fx.js" defer></script>
+<script src="/static/js/starfield.js" defer></script>
 ${user ? '<script src="/static/js/notify.js" defer></script>' : ''}
 </head>
 <body>

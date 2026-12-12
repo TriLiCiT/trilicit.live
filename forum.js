@@ -440,6 +440,7 @@ export function mountForum(app, ctx, F, { mentions, notifier, discord, polls }) 
         <header>${avatar(p.author)}<div><b>${nameTag(p.author)}</b><div class="muted"><a class="muted" href="#p${p.id}" title="Link to this post">${fullTime(p.created_at)}</a>${p.edited_at ? ` <span class="muted small" title="Edited ${esc(new Date(p.edited_at).toISOString())}">(edited)</span>` : ''}</div></div>
         <span class="push row post-tools">
           ${lockedForMe ? '' : `<button type="button" class="link small" data-quote="#p${p.id}" data-quote-who="${esc(p.author)}">↩ Quote</button>`}
+          <button type="button" class="link small" data-share="/forum/${t.id}#p${p.id}" data-share-title="${esc(t.title)}" title="Copy a link to this post">🔗 Link</button>
           ${canDelete(req, p.user_id) ? `<button type="button" class="link small" data-toggle="#edit-${p.id}">✎ Edit</button>
           <form method="post" action="/forum/post/${p.id}/delete" data-confirm="${i === 0 ? 'Delete this whole thread and all replies?' : 'Delete this reply?'}">${csrfField(req)}<button class="link danger small">Delete</button></form>` : ''}
         </span>

@@ -122,7 +122,7 @@ export function mountAlbums(app, ctx, F, P) {
     <p><a href="/albums" class="muted">← All albums</a></p>
     <div class="page-head"><div><h1>${esc(a.icon || '🎉')} ${esc(a.name)}</h1>
       <p class="muted">${a.event_date ? `${esc(fmtDate(a.event_date))} · ` : ''}${total} item${total === 1 ? '' : 's'}${people.length ? ` from ${people.length} ${people.length === 1 ? 'person' : 'people'}` : ''}${a.description ? ` · ${esc(a.description)}` : ''}</p></div>
-      <span class="row">${canAdd(req, a) ? '<button type="button" class="btn primary" data-toggle="#upload-form">⬆ Add your photos</button>' : ''}</span></div>
+      <span class="row">${canAdd(req, a) ? '<button type="button" class="btn primary" data-toggle="#upload-form">⬆ Add your photos</button>' : ''}<button type="button" class="btn small" data-share="/albums/${a.id}" data-share-title="${esc(a.name)}">🔗 Share link</button></span></div>
     ${req.query.ok === 'added' ? `<p class="ok">Added ${Number(req.query.n) || 0} to the album.</p>` : ''}${req.query.ok === 'removed' ? `<p class="ok">Removed ${Number(req.query.n) || 0} from the album (they are still in Photo/Vid &amp; Files).</p>` : ''}${req.query.ok === 'saved' ? '<p class="ok">Album saved.</p>' : ''}${req.query.ok === 'cover' ? '<p class="ok">Album cover set.</p>' : ''}
     ${canAdd(req, a) ? uploadFormHtml(req, { albumId: a.id, show: req.query.upload === '1' || (!items.length && !by), title: `Add your photos to ${a.name}` }) : '<p class="muted small">Only the person who made this album can add to it.</p>'}
     <div class="files-bar">
