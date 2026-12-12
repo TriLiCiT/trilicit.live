@@ -99,6 +99,11 @@ export function brand() {
   return `<span class="brand-a">${esc(words.join(' '))}</span>${words.length ? '<span class="brand-sep">//</span>' : ''}<span class="brand-b">${esc(last)}</span>`;
 }
 
+// Each start of the server (every deploy) gets a new version on the site's own CSS and JS links, so browsers fetch
+// the new files at once instead of mixing new pages with yesterday's cached scripts.
+const ASSET_V = Date.now().toString(36);
+const versioned = (html) => html.replace(/((?:src|href)="\/static\/(?:js|css)\/[^"?#]+\.(?:js|css))"/g, `$1?v=${ASSET_V}"`);
+
 export function layout({ title, user, active = '', body, csrf = '' }) {
   // The bar keeps the everyday places; the rest sit under "More". Your picture opens your own menu.
   const MAIN = [['home', '/', 'Home'], ['forum', '/forum', 'Forum'], ['media', '/media', '<span class="lbl-long">Photo/Vid &amp; Files</span><span class="lbl-short">Photos</span>'], ['chat', '/chat', 'Chat'], ['calendar', '/calendar', 'Calendar'], ['family', '/family', 'Family']];
@@ -125,7 +130,7 @@ export function layout({ title, user, active = '', body, csrf = '' }) {
         </div>
       </details>
     </div>` : '';
-  return `<!doctype html>
+  return versioned(`<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -159,5 +164,5 @@ ${body}
 <footer class="site-foot">&copy; ${new Date().getFullYear()} TriLiCiT.Live · ${esc(SITE_NAME)}</footer>
 ${user ? '<script src="/static/js/app.js" defer></script><script src="/static/js/lightbox.js" defer></script>' : ''}
 </body>
-</html>`;
+</html>`);
 }
