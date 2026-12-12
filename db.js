@@ -264,6 +264,46 @@ function migrateExtras(db) {
   db.prepare("INSERT OR IGNORE INTO meta (key, value) VALUES ('forum_unread_since', ?)").run(Date.now());
   migratePhotos(db);
   migrateFamily(db);
+  migrateWatch(db);
+}
+
+// ---- Watch parties: one shared play/pause/position per party, with its own chat (watch.js) ----
+function migrateWatch(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS watch_parties (
+      id INTEGER PRIMARY KEY,
+      title TEXT NOT NULL DEFAULT '',
+      kind TEXT NOT NULL,                         -- 'file' (a family video) or 'youtube'
+      file_id INTEGER REFERENCES files(id) ON DELETE SET NULL,
+      yt_id TEXT,
+      host_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      playing INTEGER NOT NULL DEFAULT 0,
+      pos REAL NOT NULL DEFAULT 0,                -- seconds into the video at pos_at
+      pos_at INTEGER NOT NULL,                    -- server time (ms) when pos was set
+      version INTEGER NOT NULL DEFAULT 0,         -- goes up on every play, pause, jump or video change
+      last_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      last_action TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      last_active INTEGER NOT NULL,
+      ended_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS watch_live ON watch_parties(ended_at);
+    CREATE TABLE IF NOT EXISTS watch_viewers (
+      party_id INTEGER NOT NULL REFERENCES watch_parties(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      seen_at INTEGER NOT NULL,
+      PRIMARY KEY (party_id, user_id)
+    );
+    CREATE TABLE IF NOT EXISTS watch_chat (
+      id INTEGER PRIMARY KEY,
+      party_id INTEGER NOT NULL REFERENCES watch_parties(id) ON DELETE CASCADE,
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      kind TEXT NOT NULL DEFAULT 'msg',           -- 'msg', 'react' (floats over the video) or 'system'
+      body TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS watch_chat_party ON watch_chat(party_id, id);
+  `);
 }
 
 // ---- Profile pages (wall, song, Top 8, theme, stories), chat voice notes, calendar, potlucks, recipes, family tree ----

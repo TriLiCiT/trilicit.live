@@ -26,6 +26,7 @@ const MEMBER_PAGES = [
   '/', '/forum', '/forum/search?q=hi', '/media', '/media?view=list', '/media?kind=fav', '/media?all=1',
   '/albums', '/media/timeline', '/media/map', '/media/potw', '/chat', '/family', '/account', '/notifications',
   '/admin', '/admin/activity', '/admin/boards', '/texts', '/learn', '/calendar', '/recipes', '/family/tree',
+  '/watch',
 ];
 const PUBLIC_PAGES = ['/login', '/llms.txt'];
 
@@ -135,6 +136,22 @@ async function main() {
   if (post.status !== 302 || !/^\/forum\/\d+/.test(where)) bad(`posting a forum thread answered ${post.status}`);
   else if ((await get(where)).status !== 200) bad('the new forum thread does not open');
   else ok('forum thread posted and opened');
+
+  // A watch party with a YouTube video (the title lookup may fail offline; the party still starts).
+  const wp = await fetch(`${base}/watch`, { method: 'POST', body: new URLSearchParams({ youtube: 'https://youtu.be/dQw4w9WgXcQ', title: 'Smoke party', _csrf: csrf }), redirect: 'manual', headers: { cookie } });
+  const wloc = wp.headers.get('location') || '';
+  if (wp.status !== 302 || !/^\/watch\/\d+$/.test(wloc)) bad(`starting a watch party answered ${wp.status}`);
+  else {
+    const wpage = await get(wloc);
+    const api = await get(`/api${wloc}`);
+    const state = api.status === 200 ? await api.json() : null;
+    const ctl = await fetch(`${base}/api${wloc}/control`, { method: 'POST', body: JSON.stringify({ action: 'play', pos: 5 }), headers: { cookie, 'X-CSRF': csrf, 'content-type': 'application/json' } });
+    const after = ctl.status === 200 ? await ctl.json() : null;
+    if (wpage.status !== 200) bad(`the watch party page answered ${wpage.status}`);
+    else if (!state || state.party.yt !== 'dQw4w9WgXcQ') bad('the watch party state did not load');
+    else if (!after || !after.party.playing) bad(`pressing play in a watch party answered ${ctl.status}`);
+    else ok('watch party started, opened and played');
+  }
 }
 
 main().catch((e) => bad(`the test itself crashed: ${e.stack || e.message}`)).finally(() => {

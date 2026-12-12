@@ -398,7 +398,7 @@ export function mountFiles(app, ctx) {
 
   // Tabs across the top of every photo page.
   function mediaNav(active) {
-    const tabs = [['files', '/media', '📁 Folders'], ['albums', '/albums', '🎉 Albums'], ['timeline', '/media/timeline', '🗓️ Timeline'], ['map', '/media/map', '🗺️ Map'], ['potw', '/media/potw', '👑 Photo of the week']];
+    const tabs = [['files', '/media', '📁 Folders'], ['albums', '/albums', '🎉 Albums'], ['timeline', '/media/timeline', '🗓️ Timeline'], ['map', '/media/map', '🗺️ Map'], ['potw', '/media/potw', '👑 Photo of the week'], ['watch', '/watch', '🍿 Watch party']];
     return `<nav class="media-nav">${tabs.map(([k, href, label]) => `<a href="${href}" class="${k === active ? 'on' : ''}">${label}</a>`).join('')}</nav>`;
   }
 
@@ -1002,6 +1002,7 @@ export function mountFiles(app, ctx) {
           ${mine && f.kind === 'photo' && !f.is_private && /^image\/(jpeg|png|webp)$/.test(f.mime) ? `<button type="button" class="btn" data-photo-editor="/f/${f.id}" data-save="/media/${f.id}/edited" data-mime="${esc(f.mime)}">🎨 Edit photo</button>` : ''}
           ${mine && f.original_stored ? `<form method="post" action="/media/${f.id}/revert" data-confirm="Undo every edit and go back to the original photo?">${csrfField(req)}<button class="btn">↺ Undo all edits</button></form>` : ''}
           ${mine && f.kind === 'video' && !f.is_private ? '<button type="button" class="btn" data-toggle="#trim-panel">✂️ Trim</button>' : ''}
+          ${ctx.watchButton ? ctx.watchButton(req, f) : ''}
           ${f.is_private ? `<form method="post" action="/media/${f.id}/lock">${csrfField(req)}<button class="btn">Lock it again</button></form>` : ''}
           ${mine ? `<form method="post" action="/media/${f.id}/delete" data-confirm="Delete this for everyone?${f.is_private ? ' A private file cannot be recovered.' : ''}">${csrfField(req)}<button class="btn danger">Delete</button></form>` : ''}</div>`}
         ${locked && mine ? `<div class="row"><form method="post" action="/media/${f.id}/delete" data-confirm="Delete this private file for everyone? It cannot be recovered.">${csrfField(req)}<button class="btn danger">Delete</button></form></div>` : ''}

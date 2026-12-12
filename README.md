@@ -31,6 +31,13 @@ message they read). **Family life:** a calendar with events (RSVPs, guests, potl
 "add to my calendar"), birthdays from account pages and other yearly dates, with reminders on the day; a recipe book
 (scaling by servings, tags, favorites, print); and a family tree (parents, partners, children, linked to member pages).
 
+**Watch party** (/watch, watch.js + public/js/watch.js): watch a family video or a YouTube link together. The server
+keeps one shared state per party (playing/paused, position, and when it was set); each page polls about once a second
+and nudges its player to match (small drift on family videos is fixed by playing 7% faster/slower). Anyone watching can
+play, pause or jump. Party chat, floating emoji reactions, who's watching, a Home banner while a party is live, and a
+"🍿 Watch together" button on every video. YouTube plays in its privacy-enhanced player, allowed only on /watch pages.
+Paid streaming services (Netflix etc.) can't be synced in a website. A party nobody has open for 30 minutes ends itself.
+
 **Safe deploys:** `npm test` (test/smoke.cjs) starts the site the way Hostinger does (with `require()`), makes an account,
 opens every page and uploads a photo. GitHub runs it on every push to `main`
 (.github/workflows/test-and-release.yml) and only copies code that passes to the `live` branch. **Hostinger deploys

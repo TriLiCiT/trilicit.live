@@ -10,6 +10,7 @@ export const CATEGORIES = [
   { id: 'forum', icon: '🗂️', label: 'New forum threads', help: 'Someone starts a new thread.', def: true },
   { id: 'wall', icon: '🧱', label: 'Your wall', help: 'Someone writes on your profile wall, or comments on a wall post of yours.', def: true },
   { id: 'calendar', icon: '📅', label: 'Birthdays and events', help: 'Birthdays, anniversaries and events on the day, new events, and changes to events you are going to.', def: true },
+  { id: 'watch', icon: '🍿', label: 'Watch parties', help: 'Someone starts a watch party.', def: true },
   { id: 'stories', icon: '⭕', label: 'New stories', help: 'Someone posts a 24-hour story.', def: false },
   { id: 'texts', icon: '📱', label: 'Problems with texts', help: 'A text you sent did not reach someone, or something is wrong with your phone number.', def: true },
   { id: 'files', icon: '🖼️', label: 'New photos, videos and files', help: 'Someone adds something in Photo/Vid & Files. Busy days are merged into one alert.', def: false },

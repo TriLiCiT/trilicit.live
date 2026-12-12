@@ -27,6 +27,7 @@ import { createPhotos, mountPhotos } from './photos.js';
 import { mountAlbums, mountGuest } from './albums.js';
 import { mountSocial } from './social.js';
 import { mountFamily } from './family.js';
+import { mountWatch } from './watch.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
@@ -571,6 +572,7 @@ const { withUpload, saveFiles, attachmentsHtml, uploadInput, fileTile, systemFol
 // ---------- profile walls, songs, Top 8, themes, status board, stories (social.js); calendar, recipes, tree (family.js) ----------
 mountSocial(app, ctx, F, { notifier, mentions });
 mountFamily(app, ctx, F, { notifier, mentions });
+mountWatch(app, ctx, F, { notifier, mentions });
 
 // ---------- your account, profiles and the family page (profile.js) ----------
 mountProfile(app, ctx, F);
@@ -595,6 +597,7 @@ app.get('/', (req, res) => {
       <h1>Yo, ${esc(first)} <span class="wave">⚡</span></h1>
       <p class="muted">${online.length ? `<span class="live">●</span> Here right now: ${online.map(nameTag).join(', ')}` : 'Nobody else is on right now.'}</p>
     </section>
+    ${ctx.watchBanner ? ctx.watchBanner(req) : ''}
     ${ctx.storyBar ? ctx.storyBar(req) : ''}
     ${ctx.todayBanner ? ctx.todayBanner(req) : ''}
     <div class="grid-home">
