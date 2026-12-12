@@ -71,7 +71,9 @@ export function avatar(name, size = '') {
 
 // A member's name in the color, font and effect they picked.
 // label: what to show (e.g. the short name); the look is found by the full name.
-export function nameTag(name, label = name) {
+export function nameTag(name, label) {
+  // Also used as names.map(nameTag), which passes the list position second: only a string counts as a label.
+  if (typeof label !== 'string') label = name;
   const u = lookup(name);
   if (!u) return esc(label);
   const l = lookOf(u);
